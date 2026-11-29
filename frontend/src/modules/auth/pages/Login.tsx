@@ -1,14 +1,15 @@
-import { Component, onMount, Show, createSignal, For } from 'solid-js';
+import { Component, onMount, Show, createSignal, createEffect, For } from 'solid-js';
 import { toast } from 'solid-sonner';
 import { useNavigate, useSearch, useRouteContext } from '@tanstack/solid-router';
 import { createForm } from '@tanstack/solid-form';
 import { AuthLoginSchema, type AuthLoginFormData } from '@app/schema/frontend';
+import { API_ERROR_CODES } from '@app/schema/errors';
 import type { DiscoverTenantItemType } from '@app/schema/dto';
-import { actions } from '@modules/auth/store/auth.store';
+import { actions, useAuth } from '@modules/auth/store/auth.store';
 import { authApi } from '../api/auth.api';
-import { useBranding, getSubdomain } from '../store/branding.store';
-import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
-import { isGlobalPortalHost, resolveSlugFromHost } from '@app/schema/utils';
+import { useBranding } from '../store/branding.store';
+import { ApiError, getFriendlyErrorMessage } from '@shared/utils/api-errors';
+import { isGlobalPortalHost, resolveSlugFromHost, buildTenantUrl } from '@app/schema/utils';
 import { resolvePostAuthRouting, getSafeRedirectPath, executeAuthNavigation, buildHandoffTargetUrl } from '../utils/resolve-routing';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
@@ -17,39 +18,50 @@ import OAuthButtons from '../components/OAuthButtons';
 import { MailIcon } from '@icons/MailIcon';
 import { LockIcon } from '@icons/LockIcon';
 import { BuildingIcon } from '@icons/BuildingIcon';
+import { LogoutIcon } from '@icons/LogoutIcon';
 
 const Login: Component = () => {
   const navigate = useNavigate();
   const search = useSearch({ from: '/auth-layout/login' });
   const context = useRouteContext({ from: '/auth-layout/login' });
   const branding = useBranding();
+  const auth = useAuth();
 
-  const subdomain = getSubdomain();
+  const isGlobalPortal = () => typeof window !== 'undefined' && isGlobalPortalHost(window.location.hostname);
 
   // UI state
   const [showTenants, setShowTenants] = createSignal(false);
+  const [noAccessSlug, setNoAccessSlug] = createSignal<string | null>(null);
   const [discoveredTenants, setDiscoveredTenants] = createSignal<DiscoverTenantItemType[]>([]);
   const [loadingTenants, setLoadingTenants] = createSignal(false);
+  const [unverifiedEmailHint, setUnverifiedEmailHint] = createSignal<string | null>(null);
 
   // Two-factor challenge state
   const [twoFactorRequired, setTwoFactorRequired] = createSignal(false);
   const [twoFactorMode, setTwoFactorMode] = createSignal<'totp' | 'backup'>('totp');
   const [twoFactorCode, setTwoFactorCode] = createSignal('');
+  const [twoFactorAccountHint, setTwoFactorAccountHint] = createSignal('');
   const [trustDevice, setTrustDevice] = createSignal(false);
   const [verifyingTwoFactor, setVerifyingTwoFactor] = createSignal(false);
 
-  // Turnstile handle (on-demand execution on submit)
   let turnstileRef: TurnstileHandle | undefined;
+  let twoFactorInputRef: HTMLInputElement | undefined;
+
+  createEffect(() => {
+    if (twoFactorRequired()) {
+      queueMicrotask(() => twoFactorInputRef?.focus());
+    }
+  });
 
   onMount(() => {
-    // 1. Reactive check for OAuth error passed in search params (H-01)
+    // 1. Reactive check for OAuth error passed in search params
     const searchParams = search();
     const errorParam = searchParams?.error;
     if (errorParam) {
       const normalizedErr = errorParam.trim().toLowerCase();
       const message = normalizedErr === 'signup_disabled' && branding.tenant()
         ? 'No tienes una cuenta registrada para esta empresa. Solicita una invitación a tu administrador.'
-        : getFriendlyErrorMessage(errorParam, 'Acceso denegado a este inquilino.');
+        : getFriendlyErrorMessage(errorParam, 'No se pudo completar el inicio de sesión.');
       toast.error(message);
       navigate({
         to: '/login',
@@ -63,12 +75,12 @@ const Login: Component = () => {
       });
     }
 
-    // 2. Consume postAuthDecision evaluated by authRoute.beforeLoad (H-02 deduplication)
+    // 2. Consume postAuthDecision evaluated by authRoute.beforeLoad
     const postAuth = context()?.postAuthDecision;
-
     if (postAuth) {
       if (postAuth.action === 'no-access') {
-        toast.error('Acceso denegado a este inquilino.');
+        setNoAccessSlug(postAuth.currentSlug);
+        toast.error('Acceso denegado a este espacio de trabajo.');
       }
       if ('tenants' in postAuth && Array.isArray(postAuth.tenants) && postAuth.tenants.length > 0) {
         setDiscoveredTenants(postAuth.tenants);
@@ -77,6 +89,19 @@ const Login: Component = () => {
     }
   });
 
+  const handleSwitchAccountLogout = async () => {
+    setLoadingTenants(true);
+    try {
+      await actions.logout(true);
+      setShowTenants(false);
+      setNoAccessSlug(null);
+      setDiscoveredTenants([]);
+      turnstileRef?.reset();
+    } finally {
+      setLoadingTenants(false);
+    }
+  };
+
   const handleSelectTenant = async (tenant: DiscoverTenantItemType) => {
     setLoadingTenants(true);
     try {
@@ -84,7 +109,7 @@ const Login: Component = () => {
       const handoff = await authApi.requestTenantHandoff(tenant.organizationId, tenant.slug);
       window.location.href = buildHandoffTargetUrl(handoff.redirectUrl, safePath);
     } catch (err: any) {
-      toast.error(err?.message || 'Error al seleccionar empresa');
+      toast.error(getFriendlyErrorMessage(err, 'Error al seleccionar empresa'));
     } finally {
       setLoadingTenants(false);
     }
@@ -103,7 +128,8 @@ const Login: Component = () => {
 
     if (!navigated) {
       if (decision.action === 'no-access') {
-        toast.error('Acceso denegado a este inquilino.');
+        setNoAccessSlug(decision.currentSlug);
+        toast.error('Acceso denegado a este espacio de trabajo.');
       }
       if ('tenants' in decision && decision.tenants.length > 0) {
         setDiscoveredTenants(decision.tenants);
@@ -112,9 +138,9 @@ const Login: Component = () => {
     }
   };
 
-  const handleTwoFactorSubmit = async (e: Event) => {
-    e.preventDefault();
-    const code = twoFactorCode().trim();
+  const submitTwoFactorCode = async (overrideCode?: string) => {
+    if (verifyingTwoFactor()) return;
+    const code = (overrideCode ?? twoFactorCode()).trim();
     if (!code) {
       toast.error(twoFactorMode() === 'backup' ? 'Ingresa un código de respaldo' : 'Ingresa el código de 6 dígitos');
       return;
@@ -132,14 +158,19 @@ const Login: Component = () => {
       await completePostLoginNavigation(res.user);
     } catch (err) {
       toast.error(getFriendlyErrorMessage(err, 'Código de verificación inválido'));
+      setTwoFactorCode('');
+      queueMicrotask(() => twoFactorInputRef?.focus());
     } finally {
       setVerifyingTwoFactor(false);
     }
   };
 
-  const initialEmail = () => {
-    return search()?.email || '';
+  const handleTwoFactorSubmit = async (e: Event) => {
+    e.preventDefault();
+    await submitTwoFactorCode();
   };
+
+  const initialEmail = () => search()?.email || '';
 
   const form = createForm(() => ({
     defaultValues: {
@@ -151,6 +182,7 @@ const Login: Component = () => {
       onSubmit: AuthLoginSchema,
     },
     onSubmit: async ({ value }) => {
+      setUnverifiedEmailHint(null);
       try {
         const turnstileToken = await turnstileRef!.getToken();
         const res = await actions.login({
@@ -160,6 +192,7 @@ const Login: Component = () => {
         });
 
         if (res.requiresTwoFactor) {
+          setTwoFactorAccountHint(value.email.trim());
           setTwoFactorRequired(true);
           setTwoFactorMode('totp');
           setTwoFactorCode('');
@@ -170,19 +203,31 @@ const Login: Component = () => {
         await completePostLoginNavigation(res.user);
       } catch (err) {
         setShowTenants(false);
+        setNoAccessSlug(null);
         setDiscoveredTenants([]);
         turnstileRef?.reset();
+
+        const isUnverified =
+          (err instanceof ApiError && err.code === API_ERROR_CODES.EMAIL_NOT_VERIFIED) ||
+          (err instanceof Error && err.message.toLowerCase().includes('verificar tu correo'));
+
+        if (isUnverified) {
+          const candidate = value.email.trim();
+          setUnverifiedEmailHint(candidate.includes('@') ? candidate : '');
+        }
         toast.error(getFriendlyErrorMessage(err, 'Error al iniciar sesión'));
       }
     },
   }));
 
+  const showingBlockingState = () => showTenants() || twoFactorRequired() || Boolean(noAccessSlug() && discoveredTenants().length === 0);
+
   return (
     <div
       class="@container w-full p-6 sm:p-8 rounded-2xl transition-all duration-300"
       classList={{
-        "bg-card/80 backdrop-blur-md shadow-2xl ring-1 ring-white/10": !!branding.tenant()?.loginBgUrl,
-        "bg-card border border-border shadow-card": !branding.tenant()?.loginBgUrl,
+        'bg-card/85 backdrop-blur-md shadow-2xl ring-1 ring-white/10': !!branding.tenant()?.loginBgUrl,
+        'bg-card border border-border shadow-card': !branding.tenant()?.loginBgUrl,
       }}
     >
       {/* ── Logo / Brand ── */}
@@ -240,7 +285,7 @@ const Login: Component = () => {
       </div>
 
       {/* ── Main Login Form ── */}
-      <Show when={!showTenants() && !twoFactorRequired()}>
+      <Show when={!showingBlockingState()}>
         <form
           id="login-form"
           onSubmit={(e) => {
@@ -251,7 +296,33 @@ const Login: Component = () => {
           class="flex flex-col gap-5"
           novalidate
         >
-          {/* Email */}
+          {/* Contextual inline alert when user has not verified email yet */}
+          <Show when={unverifiedEmailHint() !== null}>
+            <div class="p-3.5 rounded-xl bg-warning/10 border border-warning/30 text-left space-y-2 animate-in fade-in duration-200">
+              <p class="text-xs font-semibold text-heading">
+                Tu correo electrónico aún no está verificado
+              </p>
+              <p class="text-xs text-muted leading-relaxed">
+                Revisa tu bandeja de entrada o solicita un nuevo enlace de confirmación para activar tu acceso.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                icon={<MailIcon class="size-3.5" />}
+                onClick={() =>
+                  navigate({
+                    to: '/verify-email',
+                    search: { email: unverifiedEmailHint() || undefined },
+                  })
+                }
+              >
+                Verificar o reenviar correo
+              </Button>
+            </div>
+          </Show>
+
+          {/* Email / Username */}
           <form.Field name="email">
             {(field) => (
               <TextField.Root field={field} class="pb-1">
@@ -295,7 +366,7 @@ const Login: Component = () => {
                   autocomplete="current-password"
                   leftIcon={<LockIcon class="size-4 text-muted" />}
                 />
-                <TextField.ErrorMessage/>
+                <TextField.ErrorMessage />
               </TextField.Root>
             )}
           </form.Field>
@@ -331,9 +402,7 @@ const Login: Component = () => {
             <div class="grow border-t border-border" />
           </div>
 
-          <OAuthButtons
-            redirectPath={getSafeRedirectPath(search())}
-          />
+          <OAuthButtons redirectPath={getSafeRedirectPath(search())} />
 
           <Show when={!branding.tenant()}>
             <p class="text-xs @sm:text-sm text-muted text-center">
@@ -343,7 +412,7 @@ const Login: Component = () => {
                 class="text-primary hover:text-primary-strong hover:underline font-medium transition-colors"
                 onClick={(e) => { e.preventDefault(); navigate({ to: '/register' }); }}
               >
-                Regístrate
+                Regístrate gratis
               </a>
             </p>
           </Show>
@@ -359,6 +428,9 @@ const Login: Component = () => {
               {twoFactorMode() === 'totp'
                 ? 'Ingresa el código de 6 dígitos generado por tu aplicación de autenticación.'
                 : 'Ingresa uno de tus códigos de respaldo de un solo uso.'}
+              <Show when={twoFactorAccountHint()}>
+                {' '}Cuenta: <strong class="text-heading">{twoFactorAccountHint()}</strong>
+              </Show>
             </p>
           </div>
 
@@ -367,15 +439,29 @@ const Login: Component = () => {
               {twoFactorMode() === 'totp' ? 'Código de autenticación *' : 'Código de respaldo *'}
             </label>
             <input
+              ref={twoFactorInputRef}
               id="login-2fa-code"
               type="text"
               inputMode={twoFactorMode() === 'totp' ? 'numeric' : 'text'}
               autocomplete="one-time-code"
+              maxLength={twoFactorMode() === 'totp' ? 6 : 24}
               placeholder={twoFactorMode() === 'totp' ? '000000' : 'xxxxx-xxxxx'}
               value={twoFactorCode()}
-              onInput={(e) => setTwoFactorCode(e.currentTarget.value)}
+              onInput={(e) => {
+                const raw = e.currentTarget.value;
+                if (twoFactorMode() === 'totp') {
+                  const digits = raw.replace(/\D/g, '').slice(0, 6);
+                  e.currentTarget.value = digits;
+                  setTwoFactorCode(digits);
+                  if (digits.length === 6 && !verifyingTwoFactor()) {
+                    void submitTwoFactorCode(digits);
+                  }
+                } else {
+                  setTwoFactorCode(raw);
+                }
+              }}
               disabled={verifyingTwoFactor()}
-              class="w-full px-3.5 py-2.5 text-center text-base tracking-widest font-mono rounded-xl border border-border bg-surface text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
+              class="w-full px-3.5 py-2.5 text-center text-base tracking-[0.3em] font-mono rounded-xl border border-border bg-surface text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
             />
           </div>
 
@@ -403,8 +489,9 @@ const Login: Component = () => {
               type="button"
               class="text-primary hover:underline cursor-pointer"
               onClick={() => {
-                setTwoFactorMode(prev => (prev === 'totp' ? 'backup' : 'totp'));
+                setTwoFactorMode((prev) => (prev === 'totp' ? 'backup' : 'totp'));
                 setTwoFactorCode('');
+                queueMicrotask(() => twoFactorInputRef?.focus());
               }}
             >
               {twoFactorMode() === 'totp' ? 'Usar código de respaldo' : 'Usar código de la app'}
@@ -425,13 +512,52 @@ const Login: Component = () => {
         </form>
       </Show>
 
-      {/* ── Tenant Selector (post-auth multi-empresa) ── */}
+      {/* ── No Access State (authenticated on a subdomain without membership & 0 orgs) ── */}
+      <Show when={Boolean(noAccessSlug()) && !showTenants()}>
+        <div class="flex flex-col items-center text-center gap-4 py-2 animate-in fade-in duration-300">
+          <div class="size-12 rounded-full bg-danger/10 text-danger flex items-center justify-center font-bold text-lg">
+            !
+          </div>
+          <div>
+            <h3 class="text-base font-semibold text-heading">Sin acceso a este espacio</h3>
+            <p class="text-xs text-muted mt-1 leading-relaxed">
+              Tu cuenta <Show when={auth.user()?.email}><strong>({auth.user()?.email})</strong> </Show>
+              no pertenece a <strong>{noAccessSlug()}.zelys.app</strong>. Solicita una invitación al administrador o cambia de cuenta.
+            </p>
+          </div>
+          <div class="flex flex-col gap-2 w-full">
+            <Button
+              fullWidth
+              onClick={() => {
+                window.location.href = buildTenantUrl('', '/register');
+              }}
+            >
+              Ir al portal principal de Zelys
+            </Button>
+            <Button
+              variant="outline"
+              fullWidth
+              loading={loadingTenants()}
+              icon={<LogoutIcon class="size-4" />}
+              onClick={handleSwitchAccountLogout}
+            >
+              Cambiar de cuenta (Cerrar sesión)
+            </Button>
+          </div>
+        </div>
+      </Show>
+
+      {/* ── Tenant Selector (post-auth multi-empresa or no-access with other orgs) ── */}
       <Show when={showTenants()}>
         <div class="flex flex-col gap-4 animate-in fade-in duration-300">
           <div>
-            <h3 class="text-base font-semibold text-heading">Selecciona una empresa</h3>
+            <h3 class="text-base font-semibold text-heading">
+              {noAccessSlug() ? 'Tus empresas disponibles' : 'Selecciona una empresa'}
+            </h3>
             <p class="text-xs text-muted mt-0.5">
-              Tu usuario pertenece a varias organizaciones. Selecciona para continuar:
+              {noAccessSlug()
+                ? `No tienes acceso a ${noAccessSlug()}.zelys.app. Elige una de tus organizaciones activas:`
+                : 'Tu usuario pertenece a varias organizaciones. Selecciona para continuar:'}
             </p>
           </div>
 
@@ -447,7 +573,7 @@ const Login: Component = () => {
                   <div
                     class="size-10 rounded-lg flex items-center justify-center overflow-hidden shrink-0 transition-colors"
                     classList={{
-                      "bg-primary/10 group-hover:bg-primary/20": !tenant.logoUrl,
+                      'bg-primary/10 group-hover:bg-primary/20': !tenant.logoUrl,
                     }}
                   >
                     <Show
@@ -471,17 +597,31 @@ const Login: Component = () => {
             </For>
           </div>
 
-          <Button
-            variant="outline"
-            fullWidth
-            type="button"
-            onClick={() => {
-              setShowTenants(false);
-              setDiscoveredTenants([]);
-            }}
-          >
-            Regresar
-          </Button>
+          <div class="flex flex-col gap-2 pt-1">
+            <Show when={isGlobalPortal()}>
+              <Button
+                variant="outline"
+                fullWidth
+                type="button"
+                disabled={loadingTenants()}
+                onClick={() => navigate({ to: '/create-company' })}
+              >
+                + Registrar nueva empresa
+              </Button>
+            </Show>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              fullWidth
+              type="button"
+              loading={loadingTenants()}
+              icon={<LogoutIcon class="size-4" />}
+              onClick={handleSwitchAccountLogout}
+            >
+              Cambiar de cuenta (Cerrar sesión)
+            </Button>
+          </div>
         </div>
       </Show>
     </div>

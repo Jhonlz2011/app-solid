@@ -44,6 +44,11 @@ export const authApi = {
         if (error) throwApiError(error);
         return data!;
     },
+    lookupRuc: async (ruc: string, signal?: AbortSignal) => {
+        const { data, error } = await api.tenants['lookup-ruc']({ ruc }).get({ fetch: { signal } });
+        if (error) throwApiError(error);
+        return data!;
+    },
     checkEmail: async (email: string, signal?: AbortSignal) => {
         const { data, error } = await api.tenants['check-email']({ email }).get({ fetch: { signal } });
         if (error) throwApiError(error);

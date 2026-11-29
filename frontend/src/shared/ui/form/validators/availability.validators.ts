@@ -10,11 +10,19 @@ import {
     RucFormatSchema,
 } from '@app/schema/frontend';
 import type { Accessor } from 'solid-js';
+import type { TenantRucLookupResponseType } from '@app/schema/dto';
 
 export interface AvailabilityValidatorOptions {
     currentValue?: string | Accessor<string | undefined | null>;
     customMessage?: string;
     enabled?: boolean | Accessor<boolean>;
+}
+
+export interface RucAvailabilityValidatorOptions extends AvailabilityValidatorOptions {
+    /** Optional callback invoked with SRI public metadata when lookup-ruc succeeds */
+    onSriMatch?: (sri: TenantRucLookupResponseType['sri'], ruc: string) => void;
+    /** Optional callback invoked when availability resolves (true = available, false = taken) */
+    onAvailabilityResult?: (available: boolean, ruc: string) => void;
 }
 
 /** Helper to resolve currentValue which might be a string or Accessor */
@@ -168,10 +176,11 @@ export const createSlugAvailabilityValidator = (options?: AvailabilityValidatorO
 };
 
 /**
- * Validates RUC (13 numeric digits) availability via tenant check endpoint.
- * Uses Valibot safeParse pre-flight check to prevent unnecessary network calls.
+ * Validates RUC (13 numeric digits) availability via tenant check/lookup endpoint.
+ * When `onSriMatch` is provided, calls `/api/tenants/lookup-ruc/:ruc` in a single request
+ * to validate availability AND auto-fill public SRI data gracefully.
  */
-export const createRucAvailabilityValidator = (options?: AvailabilityValidatorOptions) => {
+export const createRucAvailabilityValidator = (options?: RucAvailabilityValidatorOptions) => {
     return async ({ value, signal }: { value: unknown; signal: AbortSignal }): Promise<string | undefined> => {
         if (!resolveBoolean(options?.enabled)) return undefined;
 
@@ -189,10 +198,22 @@ export const createRucAvailabilityValidator = (options?: AvailabilityValidatorOp
             return undefined;
         }
 
-        // 3. Network availability check
+        // 3. Network availability (+ optional SRI lookup in the same request)
         try {
+            if (options?.onSriMatch) {
+                const res = await authApi.lookupRuc(val, signal);
+                if (signal.aborted) return undefined;
+                options.onAvailabilityResult?.(res.available, val);
+                if (!res.available) {
+                    return options.customMessage || 'El RUC ya está registrado';
+                }
+                options.onSriMatch(res.sri ?? null, val);
+                return undefined;
+            }
+
             const res = await authApi.checkRuc(val, signal);
             if (signal.aborted) return undefined;
+            options?.onAvailabilityResult?.(res.available, val);
             if (!res.available) {
                 return options?.customMessage || 'El RUC ya está registrado';
             }

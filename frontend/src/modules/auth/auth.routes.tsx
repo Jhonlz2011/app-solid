@@ -8,9 +8,10 @@ export const createAuthRoutes = (rootRoute: any) => {
         getParentRoute: () => rootRoute,
         id: 'auth-layout',
         beforeLoad: async ({ location }): Promise<{ postAuthDecision?: RoutingDecision }> => {
-            // Allow invitation acceptance & password recovery pages without auto-redirecting away
+            // Allow invitation acceptance, email verification & password recovery pages without auto-redirecting away
             if (
                 location.pathname.includes('/accept-invitation') ||
+                location.pathname.includes('/verify-email') ||
                 location.pathname.includes('/reset-password') ||
                 location.pathname.includes('/forgot-password')
             ) {
@@ -64,7 +65,38 @@ export const createAuthRoutes = (rootRoute: any) => {
     const registerRoute = createRoute({
         getParentRoute: () => authRoute,
         path: 'register',
+        validateSearch: (search: Record<string, unknown>) => {
+            return {
+                plan: (search.plan as string) || undefined,
+                error: (search.error as string) || undefined,
+                error_description: (search.error_description as string) || undefined,
+            };
+        },
         component: lazyRouteComponent(() => import('./pages/Register')),
+    });
+
+    const verifyEmailRoute = createRoute({
+        getParentRoute: () => authRoute,
+        path: 'verify-email',
+        validateSearch: (search: Record<string, unknown>) => {
+            return {
+                token: (search.token as string) || undefined,
+                email: (search.email as string) || undefined,
+                slug: (search.slug as string) || undefined,
+                flow: (search.flow as string) || undefined,
+            };
+        },
+        beforeLoad: async ({ search }) => {
+            // Always allow loading when verifying a token or confirming a 2-step email change
+            if (search?.token || search?.flow) return;
+
+            const { useAuth } = await import('./store/auth.store');
+            const auth = useAuth();
+            if (auth.isAuthenticated() && auth.user()?.emailVerified === true) {
+                throw redirect({ to: '/dashboard' });
+            }
+        },
+        component: lazyRouteComponent(() => import('./pages/VerifyEmail')),
     });
 
     const acceptInvitationRoute = createRoute({
@@ -100,6 +132,7 @@ export const createAuthRoutes = (rootRoute: any) => {
     return authRoute.addChildren([
         loginRoute,
         registerRoute,
+        verifyEmailRoute,
         acceptInvitationRoute,
         forgotPasswordRoute,
         resetPasswordRoute,

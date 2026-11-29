@@ -1,4 +1,4 @@
-import { Component, createSignal, Show, For } from 'solid-js';
+import { Component, createSignal, Show } from 'solid-js';
 import { useSearch, useNavigate } from '@tanstack/solid-router';
 import { createForm } from '@tanstack/solid-form';
 import { toast } from 'solid-sonner';
@@ -11,44 +11,16 @@ import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
 import { Badge } from '@shared/ui/display/Badge';
-import OAuthButtons from '../components/OAuthButtons';
+import PasswordStrengthMeter from '../components/PasswordStrengthMeter';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
-
-// ─── Password Strength Meter ───
-const PasswordStrength: Component<{ password: string }> = (props) => {
-    const strength = () => {
-        const p = props.password;
-        if (!p) return 0;
-        let s = 0;
-        if (p.length >= 8) s++;
-        if (/[A-Z]/.test(p)) s++;
-        if (/[0-9]/.test(p)) s++;
-        if (/[^A-Za-z0-9]/.test(p)) s++;
-        return s;
-    };
-    const label = () => ['', 'Débil', 'Regular', 'Buena', 'Fuerte'][strength()];
-    const color = () => ['bg-border', 'bg-danger', 'bg-warning', 'bg-primary', 'bg-success'][strength()];
-    return (
-        <Show when={props.password}>
-            <div class="flex items-center gap-2 mt-1 px-1">
-                <div class="flex-1 flex gap-1">
-                    <For each={[0, 1, 2, 3]}>{(i) => (
-                        <div class={`h-1 flex-1 rounded-full transition-colors duration-300 ${i < strength() ? color() : 'bg-border'}`} />
-                    )}</For>
-                </div>
-                <span class="text-xs text-muted font-medium">{label()}</span>
-            </div>
-        </Show>
-    );
-};
 
 export const AcceptInvitation: Component = () => {
     const navigate = useNavigate();
     const { user: currentUser } = useAuth();
     const search = useSearch({ from: '/auth-layout/accept-invitation' });
 
-    const searchParams = () => typeof search === 'function' ? search() : search;
+    const searchParams = () => (typeof search === 'function' ? search() : search);
     const token = () => searchParams()?.token || '';
     const email = () => searchParams()?.email || '';
     const isExistingUser = () => Boolean(searchParams()?.existing);
@@ -57,34 +29,45 @@ export const AcceptInvitation: Component = () => {
     const [submitting, setSubmitting] = createSignal(false);
     let turnstileRef: TurnstileHandle | undefined;
 
-    const completePostAcceptance = async (organizationId: string, existingAccount: boolean) => {
+    const completePostAcceptance = async (
+        organizationId: string,
+        existingAccount: boolean,
+        requiresLogin: boolean,
+    ) => {
         const loggedUser = currentUser();
         const sameLoggedEmail = loggedUser?.email?.toLowerCase() === email().trim().toLowerCase();
 
-        if (existingAccount && sameLoggedEmail) {
+        // Enter workspace directly when either:
+        // 1) Backend issued a fresh session cookie after new-user activation (requiresLogin === false), OR
+        // 2) Existing user is already authenticated with the invited email.
+        if (!requiresLogin || (existingAccount && sameLoggedEmail)) {
             invalidateOrgCache();
             const orgs = await fetchUserOrganizations(true);
-            const matchingOrg = orgs.find(o => o.id === organizationId);
-            await actions.initSession();
+            const matchingOrg = orgs.find((o) => o.id === organizationId);
 
-            toast.success('¡Invitación aceptada! Ya tienes acceso a la empresa.');
-            if (matchingOrg?.slug) {
+            if (matchingOrg) {
                 const isGlobal = isGlobalPortalHost(window.location.hostname);
-                if (isGlobal) {
+                if (isGlobal && matchingOrg.slug) {
+                    await actions.initSession().catch(() => false);
+                    toast.success('¡Bienvenido al equipo! Redirigiéndote a tu espacio de trabajo…');
                     const handoff = await authApi.requestTenantHandoff(matchingOrg.id, matchingOrg.slug);
                     window.location.href = handoff.redirectUrl;
                     return;
                 }
-                await authClient.organization.setActive({ organizationId: matchingOrg.id });
-                navigate({ to: '/dashboard', replace: true });
-                return;
+                await authClient.organization.setActive({ organizationId: matchingOrg.id }).catch(() => {});
+                const sessionOk = await actions.initSession().catch(() => false);
+                if (sessionOk) {
+                    toast.success('¡Bienvenido al equipo! Tu cuenta está activa.');
+                    navigate({ to: '/dashboard', replace: true });
+                    return;
+                }
             }
         }
 
         toast.success(
             existingAccount
                 ? '¡Invitación aceptada! Inicia sesión para entrar a la nueva empresa.'
-                : '¡Cuenta activada exitosamente! Inicia sesión con tu nueva contraseña.'
+                : '¡Cuenta activada exitosamente! Inicia sesión con tu nueva contraseña.',
         );
         navigate({ to: '/login', search: { email: email() }, replace: true });
     };
@@ -102,7 +85,7 @@ export const AcceptInvitation: Component = () => {
                 email: email(),
                 turnstileToken,
             });
-            await completePostAcceptance(accepted.organizationId, accepted.isExistingUser);
+            await completePostAcceptance(accepted.organizationId, accepted.isExistingUser, accepted.requiresLogin);
         } catch (err: any) {
             turnstileRef?.reset();
             toast.error(getFriendlyErrorMessage(err, 'Error al aceptar la invitación'));
@@ -143,7 +126,11 @@ export const AcceptInvitation: Component = () => {
                     turnstileToken,
                 });
 
-                await completePostAcceptance(acceptedInvitation.organizationId, acceptedInvitation.isExistingUser);
+                await completePostAcceptance(
+                    acceptedInvitation.organizationId,
+                    acceptedInvitation.isExistingUser,
+                    acceptedInvitation.requiresLogin,
+                );
             } catch (err: any) {
                 turnstileRef?.reset();
                 toast.error(getFriendlyErrorMessage(err, 'Error al activar la cuenta'));
@@ -165,7 +152,7 @@ export const AcceptInvitation: Component = () => {
                 <p class="text-muted text-sm mt-1">
                     {isExistingUser()
                         ? 'Confirma tu consentimiento para unir tu cuenta de Zelys a esta empresa'
-                        : 'Configura tu contraseña para activar tu acceso a la organización'}
+                        : 'Define tu contraseña personal para activar tu acceso e ingresar al instante'}
                 </p>
                 <Show when={email()}>
                     <div class="mt-3">
@@ -220,18 +207,7 @@ export const AcceptInvitation: Component = () => {
                         </div>
                     }
                 >
-                    {/* 1-Click OAuth Fast Pass */}
-                    <div class="space-y-3 mb-6">
-                        <OAuthButtons mode="login" />
-                    </div>
-
-                    <div class="relative flex items-center justify-center my-4">
-                        <div class="grow border-t border-border" />
-                        <span class="px-3 text-xs text-muted font-medium uppercase tracking-wider bg-card">o crea tu contraseña personal</span>
-                        <div class="grow border-t border-border" />
-                    </div>
-
-                    {/* Password Setup Form */}
+                    {/* Password Setup Form (clean single-step activation; Google/Microsoft can be linked afterwards in Profile -> Security) */}
                     <FormSubmissionContext.Provider value={hasAttemptedSubmit}>
                         <form
                             onSubmit={(e) => {
@@ -255,7 +231,7 @@ export const AcceptInvitation: Component = () => {
                                             <TextField.PasswordInput placeholder="Mínimo 8 caracteres" autocomplete="new-password" />
                                             <TextField.ErrorMessage />
                                         </TextField.Root>
-                                        <PasswordStrength password={f().state.value} />
+                                        <PasswordStrengthMeter password={f().state.value} />
                                     </div>
                                 )}
                             </form.Field>
@@ -300,6 +276,10 @@ export const AcceptInvitation: Component = () => {
                                     </Button>
                                 )}
                             />
+
+                            <p class="text-[11px] text-muted text-center">
+                                Luego podrás vincular Google o Microsoft desde Perfil → Seguridad.
+                            </p>
                         </form>
                     </FormSubmissionContext.Provider>
                 </Show>

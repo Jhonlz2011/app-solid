@@ -217,7 +217,7 @@ export const brandingActions = {
         activeBrandingAbort?.abort();
         activeBrandingAbort = new AbortController();
         try {
-            const tenantInfo = await authApi.getTenantInfo(slug);
+            const tenantInfo = await authApi.getTenantInfo(slug, activeBrandingAbort.signal);
             setState({ tenant: tenantInfo, error: null });
             localStorage.setItem(`branding:${slug}`, JSON.stringify(tenantInfo));
             applyBranding(tenantInfo);

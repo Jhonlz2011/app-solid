@@ -3,16 +3,18 @@ import { toast } from 'solid-sonner';
 import { useNavigate } from '@tanstack/solid-router';
 import { createForm } from '@tanstack/solid-form';
 import { RegisterStep2Schema, type RegisterStep2Data } from '@app/schema/frontend';
+import { API_ERROR_CODES } from '@app/schema/errors';
 import { authApi } from '@modules/auth/api/auth.api';
 import { activateNewTenantAndRedirect } from '../utils/resolve-routing';
 import { useAuth } from '@modules/auth/store/auth.store';
 import Button from '@form/Button';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
-import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
+import { ApiError, getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import CompanyFields from '../components/CompanyFields';
 import CompanySummaryCard from '../components/CompanySummaryCard';
 import AuthStepper from '../components/AuthStepper';
+import MfaStepUpDialog from '../components/MfaStepUpDialog';
 import { ScrollArea } from '@/layout/components/ScrollArea';
 import { Badge } from '@shared/ui/display/Badge';
 import { PlanSelector, resolvePlanSummary } from '../components/PlanSelector';
@@ -25,6 +27,7 @@ export const CreateCompany: Component = () => {
     const [step, setStep] = createSignal(0);
     const [stepSubmitted, setStepSubmitted] = createSignal(false);
     const [submitting, setSubmitting] = createSignal(false);
+    const [mfaModalOpen, setMfaModalOpen] = createSignal(false);
 
     // Turnstile (on-demand execution on submit)
     let turnstileRef: TurnstileHandle | undefined;
@@ -57,7 +60,7 @@ export const CreateCompany: Component = () => {
         setSubmitting(true);
         try {
             const turnstileToken = await turnstileRef!.getToken();
-            const res = await authApi.createCompany({
+            await authApi.createCompany({
                 slug: values.slug,
                 ruc: values.ruc,
                 businessName: values.businessName,
@@ -71,7 +74,6 @@ export const CreateCompany: Component = () => {
                 turnstileToken,
             });
 
-            // Force refresh cached organizations, activate, and redirect
             toast.success(`¡Empresa "${values.businessName}" creada exitosamente!`);
 
             const navigatedLocally = await activateNewTenantAndRedirect(values.slug);
@@ -80,6 +82,10 @@ export const CreateCompany: Component = () => {
             }
         } catch (err: any) {
             turnstileRef?.reset();
+            if (err instanceof ApiError && err.code === API_ERROR_CODES.MFA_STEP_UP_REQUIRED) {
+                setMfaModalOpen(true);
+                return;
+            }
             toast.error(getFriendlyErrorMessage(err, 'Error al registrar la nueva empresa'));
         } finally {
             setSubmitting(false);
@@ -108,7 +114,13 @@ export const CreateCompany: Component = () => {
                         </div>
                     </div>
 
-                    <AuthStepper steps={['Empresa', 'Plan', 'Confirmar']} current={step()} />
+                    <AuthStepper
+                        steps={['Empresa', 'Plan', 'Confirmar']}
+                        current={step()}
+                        onStepClick={(idx) => {
+                            if (!submitting() && idx < step()) setStep(idx);
+                        }}
+                    />
 
                     {/* ─── STEP 0: Company Info ─── */}
                     <Show when={step() === 0}>
@@ -188,6 +200,7 @@ export const CreateCompany: Component = () => {
                         <div class="space-y-4">
                             <CompanySummaryCard
                                 data={form.state.values}
+                                onEditCompany={() => setStep(0)}
                                 plan={{
                                     ...resolvePlanSummary(selectedPlanId()),
                                     onEdit: () => setStep(1),
@@ -222,6 +235,16 @@ export const CreateCompany: Component = () => {
                     </Show>
                 </div>
             </div>
+
+            <MfaStepUpDialog
+                open={mfaModalOpen()}
+                title="Confirma tu identidad (2FA)"
+                description="Para crear una nueva empresa en tu cuenta con 2FA activado, ingresa el código de 6 dígitos de tu aplicación de autenticación."
+                onClose={() => setMfaModalOpen(false)}
+                onVerified={() => {
+                    void handleCreateCompany();
+                }}
+            />
         </ScrollArea>
     );
 };

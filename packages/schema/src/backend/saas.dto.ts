@@ -20,6 +20,7 @@ export const SaasPlanItemSchema = Type.Object({
     interval: Type.String(),
     price_usd: Type.Union([Type.String(), Type.Number()]),
     annual_discount_percent: Type.Number(),
+    trial_days: Type.Optional(Type.Number()),
     is_popular: Type.Boolean(),
     is_public: Type.Optional(Type.Boolean()),
     sort_order: Type.Number(),

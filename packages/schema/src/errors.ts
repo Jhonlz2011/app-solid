@@ -19,6 +19,8 @@ export const API_ERROR_CODES = {
     PASSWORD_CHANGE_REQUIRED: 'PASSWORD_CHANGE_REQUIRED',
     MEMBERSHIP_SUSPENDED: 'MEMBERSHIP_SUSPENDED',
     EMAIL_ALREADY_EXISTS: 'EMAIL_ALREADY_EXISTS',
+    EMAIL_NOT_VERIFIED: 'EMAIL_NOT_VERIFIED',
+    MFA_STEP_UP_REQUIRED: 'MFA_STEP_UP_REQUIRED',
 } as const;
 
 export type ApiErrorCode = (typeof API_ERROR_CODES)[keyof typeof API_ERROR_CODES];
@@ -36,8 +38,11 @@ export const ERROR_MESSAGES_ES: Record<string, string> = {
     USER_NOT_FOUND: 'No se encontró ninguna cuenta con estos datos',
     USERNAME_NOT_FOUND: 'No se encontró ningún usuario con este nombre',
     EMAIL_NOT_FOUND: 'No se encontró ninguna cuenta con este correo',
+    EMAIL_NOT_VERIFIED: 'Debes verificar tu correo electrónico antes de iniciar sesión.',
     EMAIL_ALREADY_EXISTS: 'Este correo electrónico ya está registrado',
     USER_ALREADY_EXISTS: 'Este correo electrónico ya está registrado',
+    USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: 'Este correo electrónico ya está registrado. Inicia sesión o utiliza otro correo.',
+    CHANGE_EMAIL_IS_DISABLED: 'El cambio de correo electrónico no está habilitado.',
     USERNAME_IS_ALREADY_TAKEN: 'Este nombre de usuario ya está en uso',
     USERNAME_ALREADY_EXISTS: 'Este nombre de usuario ya está en uso',
     USERNAME_TAKEN: 'Este nombre de usuario ya está en uso',
@@ -54,7 +59,14 @@ export const ERROR_MESSAGES_ES: Record<string, string> = {
     FAILED_TO_CREATE_USER: 'No se pudo crear la cuenta de usuario',
     FAILED_TO_CREATE_SESSION: 'No se pudo iniciar la sesión',
     ORGANIZATION_NOT_FOUND: 'La empresa solicitada no existe o no tienes acceso',
+    ORGANIZATION_INACTIVE: 'La empresa solicitada no existe o se encuentra inactiva.',
     ORGANIZATION_ALREADY_EXISTS: 'Ya existe una empresa registrada con estos datos',
+    ENDPOINT_DISABLED: 'Esta operación no está disponible desde este punto de acceso.',
+    TURNSTILE_VERIFICATION_FAILED: 'No se pudo completar la verificación de seguridad. Inténtalo nuevamente.',
+    MFA_STEP_UP_REQUIRED: 'Confirma tu identidad con tu código de verificación (2FA) para continuar.',
+    TWO_FACTOR_NOT_ENABLED: 'La verificación en dos pasos no está habilitada en esta cuenta.',
+    INVALID_BACKUP_CODE: 'El código de respaldo ingresado no es válido.',
+    TOO_MANY_ATTEMPTS: 'Demasiados intentos fallidos. Espera unos minutos antes de volver a intentarlo.',
     USER_IS_NOT_A_MEMBER_OF_THE_ORGANIZATION: 'Acceso denegado a este inquilino.',
     USER_ALREADY_MEMBER: 'El usuario ya es miembro de esta empresa',
     SIGNUP_DISABLED: 'No encontramos una cuenta registrada con este proveedor. Si eres nuevo, regístrate primero.',
@@ -149,6 +161,15 @@ export function translateError(code?: string | null, rawMessage?: string | null)
     }
     if (lower.includes('password is too short') || lower.includes('password too short')) {
         return ERROR_MESSAGES_ES.PASSWORD_TOO_SHORT;
+    }
+    if (lower.includes('email is not verified') || lower.includes('email not verified') || lower.includes('please verify your email')) {
+        return ERROR_MESSAGES_ES.EMAIL_NOT_VERIFIED;
+    }
+    if (lower.includes('invalid backup code')) {
+        return ERROR_MESSAGES_ES.INVALID_BACKUP_CODE;
+    }
+    if (lower.includes('invalid two factor') || lower.includes('invalid totp')) {
+        return ERROR_MESSAGES_ES.INVALID_TWO_FACTOR_CODE;
     }
     if (lower.includes('invalid token')) {
         return ERROR_MESSAGES_ES.INVALID_TOKEN;

@@ -1,37 +1,15 @@
-import { Component, createSignal, Show, For } from 'solid-js';
+import { Component, createSignal, Show } from 'solid-js';
 import { useNavigate, useSearch } from '@tanstack/solid-router';
+import { createForm } from '@tanstack/solid-form';
 import { toast } from 'solid-sonner';
+import { ResetPasswordSchema, type ResetPasswordFormData } from '@app/schema/frontend';
 import { authClient } from '@shared/lib/auth-client';
 import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
+import TextField from '@form/TextField';
 import Button from '@form/Button';
+import { FormSubmissionContext } from '@shared/ui/form/form.types';
+import PasswordStrengthMeter from '../components/PasswordStrengthMeter';
 import { LockIcon } from '@icons/LockIcon';
-
-const PasswordStrength: Component<{ password: string }> = (props) => {
-  const strength = () => {
-    const p = props.password;
-    if (!p) return 0;
-    let s = 0;
-    if (p.length >= 8) s++;
-    if (/[A-Z]/.test(p)) s++;
-    if (/[0-9]/.test(p)) s++;
-    if (/[^A-Za-z0-9]/.test(p)) s++;
-    return s;
-  };
-  const label = () => ['', 'Débil', 'Regular', 'Buena', 'Fuerte'][strength()];
-  const color = () => ['bg-border', 'bg-danger', 'bg-warning', 'bg-primary', 'bg-success'][strength()];
-  return (
-    <Show when={props.password}>
-      <div class="flex items-center gap-2 mt-1 px-1">
-        <div class="flex-1 flex gap-1">
-          <For each={[0, 1, 2, 3]}>{(i) => (
-            <div class={`h-1 flex-1 rounded-full transition-colors duration-300 ${i < strength() ? color() : 'bg-border'}`} />
-          )}</For>
-        </div>
-        <span class="text-xs text-muted font-medium">{label()}</span>
-      </div>
-    </Show>
-  );
-};
 
 const ResetPassword: Component = () => {
   const navigate = useNavigate();
@@ -40,47 +18,49 @@ const ResetPassword: Component = () => {
   const searchParams = () => (typeof search === 'function' ? search() : search);
   const token = () => searchParams()?.token || '';
 
-  const [password, setPassword] = createSignal('');
-  const [confirmPassword, setConfirmPassword] = createSignal('');
-  const [submitting, setSubmitting] = createSignal(false);
+  const [hasAttemptedSubmit, setHasAttemptedSubmit] = createSignal(false);
 
-  const handleSubmit = async (e: Event) => {
-    e.preventDefault();
-    const currentToken = token();
-    if (!currentToken) {
-      toast.error('El enlace de recuperación es inválido o incompleto');
-      return;
-    }
-
-    const pwd = password();
-    if (pwd.length < 8 || pwd.length > 128) {
-      toast.error('La contraseña debe tener entre 8 y 128 caracteres');
-      return;
-    }
-    if (pwd !== confirmPassword()) {
-      toast.error('Las contraseñas no coinciden');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await authClient.resetPassword({
-        newPassword: pwd,
-        token: currentToken,
-      });
-
-      if (res.error) {
-        throw new Error(getFriendlyErrorMessage(res.error, 'El enlace expiró o es inválido'));
+  const form = createForm(() => ({
+    defaultValues: {
+      password: '',
+      confirmPassword: '',
+    } as ResetPasswordFormData,
+    validators: {
+      onChange: ResetPasswordSchema,
+      onSubmit: ({ value }) => {
+        if (!value.password || value.password.length < 8) {
+          return 'La contraseña debe tener al menos 8 caracteres';
+        }
+        if (value.password !== value.confirmPassword) {
+          return 'Las contraseñas no coinciden';
+        }
+        return undefined;
+      },
+    },
+    onSubmit: async ({ value }) => {
+      const currentToken = token();
+      if (!currentToken) {
+        toast.error('El enlace de recuperación es inválido o incompleto');
+        return;
       }
 
-      toast.success('¡Contraseña actualizada correctamente! Inicia sesión con tu nueva contraseña.');
-      navigate({ to: '/login', replace: true });
-    } catch (err) {
-      toast.error(getFriendlyErrorMessage(err, 'No se pudo restablecer la contraseña'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
+      try {
+        const res = await authClient.resetPassword({
+          newPassword: value.password,
+          token: currentToken,
+        });
+
+        if (res.error) {
+          throw new Error(getFriendlyErrorMessage(res.error, 'El enlace expiró o es inválido'));
+        }
+
+        toast.success('¡Contraseña actualizada correctamente! Inicia sesión con tu nueva contraseña.');
+        navigate({ to: '/login', replace: true });
+      } catch (err) {
+        toast.error(getFriendlyErrorMessage(err, 'No se pudo restablecer la contraseña'));
+      }
+    },
+  }));
 
   return (
     <div class="w-full p-6 sm:p-8 bg-card border border-border rounded-2xl shadow-card">
@@ -107,66 +87,77 @@ const ResetPassword: Component = () => {
           </div>
         }
       >
-        <form onSubmit={handleSubmit} class="flex flex-col gap-4" novalidate>
-          <div class="flex flex-col gap-1.5">
-            <label for="reset-password" class="text-sm font-medium text-heading">
-              Nueva contraseña *
-            </label>
-            <div class="relative">
-              <div class="pointer-events-none absolute inset-y-0 left-3 flex items-center">
-                <LockIcon class="size-4 text-muted" />
-              </div>
-              <input
-                id="reset-password"
-                type="password"
-                required
-                minLength={8}
-                maxLength={128}
-                autocomplete="new-password"
-                placeholder="Mínimo 8 caracteres"
-                value={password()}
-                onInput={(e) => setPassword(e.currentTarget.value)}
-                disabled={submitting()}
-                class="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-border bg-surface text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
-              />
-            </div>
-            <PasswordStrength password={password()} />
-          </div>
-
-          <div class="flex flex-col gap-1.5">
-            <label for="reset-confirm-password" class="text-sm font-medium text-heading">
-              Confirmar contraseña *
-            </label>
-            <div class="relative">
-              <div class="pointer-events-none absolute inset-y-0 left-3 flex items-center">
-                <LockIcon class="size-4 text-muted" />
-              </div>
-              <input
-                id="reset-confirm-password"
-                type="password"
-                required
-                minLength={8}
-                maxLength={128}
-                autocomplete="new-password"
-                placeholder="Repite tu nueva contraseña"
-                value={confirmPassword()}
-                onInput={(e) => setConfirmPassword(e.currentTarget.value)}
-                disabled={submitting()}
-                class="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-border bg-surface text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
-              />
-            </div>
-          </div>
-
-          <Button
-            type="submit"
-            fullWidth
-            loading={submitting()}
-            loadingText="Actualizando contraseña…"
-            class="mt-2"
+        <FormSubmissionContext.Provider value={hasAttemptedSubmit}>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setHasAttemptedSubmit(true);
+              form.handleSubmit();
+            }}
+            class="flex flex-col gap-4"
+            novalidate
           >
-            Guardar nueva contraseña
-          </Button>
-        </form>
+            <form.Field name="password">
+              {(f) => (
+                <div class="flex flex-col gap-1">
+                  <TextField.Root field={f}>
+                    <TextField.Label>Nueva contraseña *</TextField.Label>
+                    <TextField.PasswordInput
+                      id="reset-password"
+                      placeholder="Mínimo 8 caracteres"
+                      autocomplete="new-password"
+                      leftIcon={<LockIcon class="size-4 text-muted" />}
+                    />
+                    <TextField.ErrorMessage />
+                  </TextField.Root>
+                  <PasswordStrengthMeter password={f().state.value} />
+                </div>
+              )}
+            </form.Field>
+
+            <form.Field
+              name="confirmPassword"
+              validators={{
+                onChangeListenTo: ['password'],
+                onChange: ({ value, fieldApi }) => {
+                  const pwd = fieldApi.form.getFieldValue('password');
+                  if (value && value !== pwd) return 'Las contraseñas no coinciden';
+                  return undefined;
+                },
+              }}
+            >
+              {(f) => (
+                <TextField.Root field={f}>
+                  <TextField.Label>Confirmar contraseña *</TextField.Label>
+                  <TextField.PasswordInput
+                    id="reset-confirm-password"
+                    placeholder="Repite tu nueva contraseña"
+                    autocomplete="new-password"
+                    leftIcon={<LockIcon class="size-4 text-muted" />}
+                  />
+                  <TextField.ErrorMessage />
+                </TextField.Root>
+              )}
+            </form.Field>
+
+            <form.Subscribe
+              selector={(s) => ({ isSubmitting: s.isSubmitting })}
+              children={(s) => (
+                <Button
+                  type="submit"
+                  fullWidth
+                  disabled={s().isSubmitting}
+                  loading={s().isSubmitting}
+                  loadingText="Actualizando contraseña…"
+                  class="mt-2"
+                >
+                  Guardar nueva contraseña
+                </Button>
+              )}
+            />
+          </form>
+        </FormSubmissionContext.Provider>
       </Show>
     </div>
   );

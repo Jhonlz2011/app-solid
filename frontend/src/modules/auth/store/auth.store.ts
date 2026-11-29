@@ -8,8 +8,8 @@ import { resolveAllowedModulesFromFeatures, isUsableSubscriptionStatus } from '@
 import { connect, disconnect, enableReconnect } from "@shared/store/sse.store";
 import { broadcast, BroadcastEvents } from "@shared/store/broadcast.store";
 import { brandingActions, applyBranding, getSubdomain } from "./branding.store";
-import { getFriendlyErrorMessage } from "@shared/utils/api-errors";
-import { invalidateOrgCache, buildHandoffTargetUrl, getSafeRedirectPath } from "../utils/resolve-routing";
+import { ApiError, parseApiError } from "@shared/utils/api-errors";
+import { invalidateOrgCache, primeOrgCache, buildHandoffTargetUrl, getSafeRedirectPath, type BetterAuthOrg } from "../utils/resolve-routing";
 import { authApi } from '../api/auth.api';
 
 // Prevent multiple initStore() calls
@@ -113,7 +113,8 @@ const hydrateAuthenticatedSession = async () => {
         authClient.organization.list(),
         profileApi.getMe(),
     ]);
-    const organizations = orgListRes?.data || [];
+    const organizations = (orgListRes?.data || []) as BetterAuthOrg[];
+    primeOrgCache(organizations);
     currentSessionId = profile.sessionId ?? null;
     const user = profile as ProfileType;
 
@@ -172,7 +173,7 @@ export const actions = {
             }
 
             if (authRes.error) {
-                throw new Error(getFriendlyErrorMessage(authRes.error, 'Error al iniciar sesión'));
+                throw new ApiError(parseApiError(authRes.error));
             }
 
             // Better Auth twoFactor plugin returns { twoFactorRedirect: true } before creating a session
@@ -209,7 +210,7 @@ export const actions = {
                 });
 
             if (res.error) {
-                throw new Error(getFriendlyErrorMessage(res.error, 'Código de verificación inválido'));
+                throw new ApiError(parseApiError(res.error));
             }
 
             return await hydrateAuthenticatedSession();

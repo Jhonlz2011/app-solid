@@ -60,12 +60,14 @@
         }
     }
 
-    # 6. Navegación SPA para Tenants (*.zelys.app) con inyección SSR de alias y branding vía red interna
+    # 6. Navegación SPA para Tenants (*.zelys.app) con inyección SSR de alias y branding vía ruta interna dedicada
     handle {
+        rewrite * /_internal/spa
         reverse_proxy {$BACKEND_URL:http://backend:3000} {
             header_up Host {$BACKEND_HOST:backend:3000}
             header_up X-Original-Host {host}
             header_up X-Real-IP {remote_host}
+            header_up X-Internal-Spa "true"
 
             # Salvavidas de alta disponibilidad: si el backend no responde o da error (4xx/5xx),
             # servir inmediatamente el index.html local para que la app cargue sin interrupciones

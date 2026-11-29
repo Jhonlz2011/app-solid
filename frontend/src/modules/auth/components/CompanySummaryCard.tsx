@@ -17,6 +17,7 @@ export interface CompanySummaryData {
 
 interface CompanySummaryCardProps {
     data: CompanySummaryData;
+    onEditCompany?: () => void;
     plan?: {
         name: string;
         priceLabel: string;
@@ -51,12 +52,23 @@ export const CompanySummaryCard: Component<CompanySummaryCardProps> = (props) =>
 
     return (
         <div class="bg-card-alt border border-border rounded-xl p-4 space-y-2 mb-3">
-            <h3 class="text-sm font-semibold text-primary flex items-center gap-2">
-                <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
-                    <path fill-rule="evenodd" d="M4 4a2 2 0 012-2h8a2 2 0 012 2v12a1 1 0 110 2H4a1 1 0 110-2V4zm3 1h2v2H7V5zm2 4H7v2h2V9zm2-4h2v2h-2V5zm2 4h-2v2h2V9z" clip-rule="evenodd" />
-                </svg>
-                Datos de la Empresa
-            </h3>
+            <div class="flex items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold text-primary flex items-center gap-2">
+                    <svg class="w-4 h-4" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M4 4a2 2 0 012-2h8a2 2 0 012 2v12a1 1 0 110 2H4a1 1 0 110-2V4zm3 1h2v2H7V5zm2 4H7v2h2V9zm2-4h2v2h-2V5zm2 4h-2v2h2V9z" clip-rule="evenodd" />
+                    </svg>
+                    Datos de la Empresa
+                </h3>
+                <Show when={props.onEditCompany}>
+                    <button
+                        type="button"
+                        onClick={props.onEditCompany}
+                        class="text-xs text-primary hover:underline font-medium cursor-pointer"
+                    >
+                        Editar
+                    </button>
+                </Show>
+            </div>
             <div class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm pt-1 items-center">
                 <span class="text-muted">Subdominio / Slug:</span>
                 <div>

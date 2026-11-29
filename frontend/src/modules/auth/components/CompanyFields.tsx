@@ -17,6 +17,7 @@ export const CompanyFields: Component<CompanyFieldsProps> = (props) => {
                 showSlug={true}
                 checkSlugAvailability={true}
                 checkRucAvailability={true}
+                enableSriLookup={true}
             />
             <CompanyFiscalFields
                 form={props.form}

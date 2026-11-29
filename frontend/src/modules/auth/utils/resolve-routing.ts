@@ -118,6 +118,15 @@ export async function fetchUserOrganizations(forceRefresh = false): Promise<Bett
 }
 
 /**
+ * Primes the in-memory organization cache from an already-completed organization.list()
+ * call (e.g. hydrateAuthenticatedSession) so immediate post-login routing skips a second request.
+ */
+export function primeOrgCache(orgs: BetterAuthOrg[]): void {
+    cachedOrgs = orgs;
+    cacheTimestamp = Date.now();
+}
+
+/**
  * Invalidate the cached org list (e.g. after creating a new org or switching).
  */
 export function invalidateOrgCache(): void {

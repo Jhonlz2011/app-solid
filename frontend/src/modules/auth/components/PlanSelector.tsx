@@ -1,7 +1,7 @@
-import { Component, createSignal, createResource, For, Show, createMemo } from 'solid-js';
+import { Component, createSignal, createResource, For, Show, createMemo, onMount } from 'solid-js';
 import { useSearch } from '@tanstack/solid-router';
-import { getApiUrl } from '@shared/config/runtime-env';
-import type { SaasPlanId } from '@app/schema/enums';
+import { api } from '@shared/lib/eden';
+import { SAAS_PLAN_IDS, type SaasPlanId } from '@app/schema/enums';
 
 export interface PlanSelectorProps {
     selectedPlanId: SaasPlanId;
@@ -18,10 +18,11 @@ export interface PlanSummaryInfo {
 interface ApiPlan {
     id: SaasPlanId;
     name: string;
-    description: string;
+    description: string | null;
     interval: string;
-    price_usd: string;
+    price_usd: string | number;
     annual_discount_percent: number;
+    trial_days?: number;
     is_popular: boolean;
     sort_order: number;
     features: Record<string, boolean | number | string>;
@@ -37,6 +38,7 @@ interface GroupedPlan {
     monthlyPlanId: SaasPlanId;
     yearlyPlanId: SaasPlanId;
     annualDiscountPercent: number;
+    trialDays: number;
     freeAccountant: boolean;
     features: string[];
     sortOrder: number;
@@ -55,6 +57,7 @@ const FALLBACK_PLANS: GroupedPlan[] = [
         monthlyPlanId: 'free',
         yearlyPlanId: 'free',
         annualDiscountPercent: 0,
+        trialDays: 0,
         freeAccountant: false,
         sortOrder: 0,
         features: ['1 Usuario Operativo', '15 Comprobantes SRI / año', '150 MB Almacenamiento'],
@@ -69,6 +72,7 @@ const FALLBACK_PLANS: GroupedPlan[] = [
         monthlyPlanId: 'starter_monthly',
         yearlyPlanId: 'starter_yearly',
         annualDiscountPercent: 17,
+        trialDays: 14,
         freeAccountant: true,
         sortOrder: 1,
         features: ['2 Usuarios Operativos', '250 Comprobantes SRI / mes', '1 Terminal POS', '1 GB Almacenamiento'],
@@ -83,6 +87,7 @@ const FALLBACK_PLANS: GroupedPlan[] = [
         monthlyPlanId: 'pro_monthly',
         yearlyPlanId: 'pro_yearly',
         annualDiscountPercent: 17,
+        trialDays: 14,
         freeAccountant: true,
         sortOrder: 2,
         features: [
@@ -104,6 +109,7 @@ const FALLBACK_PLANS: GroupedPlan[] = [
         monthlyPlanId: 'enterprise_monthly',
         yearlyPlanId: 'enterprise_yearly',
         annualDiscountPercent: 17,
+        trialDays: 14,
         freeAccountant: true,
         sortOrder: 3,
         features: [
@@ -195,7 +201,7 @@ function groupApiPlans(plans: ApiPlan[]): GroupedPlan[] {
             grouped.set(base, { baseKey: base, title, subtitle, isPopular: p.is_popular, sortOrder: p.sort_order });
         }
         const g = grouped.get(base)!;
-        const price = parseFloat(p.price_usd);
+        const price = Number(p.price_usd);
         if (p.interval === 'YEARLY' || p.id === 'free') {
             g.yearlyPrice = price;
             g.yearlyPlanId = p.id;
@@ -207,6 +213,7 @@ function groupApiPlans(plans: ApiPlan[]): GroupedPlan[] {
             g.monthlyPlan = p;
         }
         g.annualDiscountPercent = p.annual_discount_percent || g.annualDiscountPercent || 0;
+        g.trialDays = Math.max(Number(p.trial_days ?? 0), g.trialDays ?? 0);
         g.freeAccountant = Boolean(p.features['free_accountant_seat']);
     }
 
@@ -224,6 +231,7 @@ function groupApiPlans(plans: ApiPlan[]): GroupedPlan[] {
                 monthlyPlanId: g.monthlyPlanId ?? defaultPlanId,
                 yearlyPlanId: g.yearlyPlanId ?? defaultPlanId,
                 annualDiscountPercent: g.annualDiscountPercent ?? 0,
+                trialDays: g.baseKey === 'free' ? 0 : (g.trialDays ?? 0),
                 freeAccountant: g.freeAccountant ?? false,
                 features: refPlan ? buildFeatureLabels(refPlan) : [],
                 sortOrder: g.sortOrder ?? 0,
@@ -232,7 +240,7 @@ function groupApiPlans(plans: ApiPlan[]): GroupedPlan[] {
         .sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
-// ─── Module-level cached fetcher (single request shared across steps) ────────
+// ─── Module-level cached fetcher via Eden (single request shared across steps) ────────
 
 let cachedPlans: GroupedPlan[] = FALLBACK_PLANS;
 let plansPromise: Promise<GroupedPlan[]> | null = null;
@@ -240,12 +248,10 @@ let plansPromise: Promise<GroupedPlan[]> | null = null;
 function fetchPlans(): Promise<GroupedPlan[]> {
     if (plansPromise) return plansPromise;
 
-    plansPromise = fetch(`${getApiUrl()}/api/saas/plans`, { credentials: 'include' })
-        .then(async (res) => {
-            if (!res.ok) return FALLBACK_PLANS;
-            const data: ApiPlan[] = await res.json();
-            if (!data.length) return FALLBACK_PLANS;
-            cachedPlans = groupApiPlans(data);
+    plansPromise = api.saas.plans.get()
+        .then(({ data, error }) => {
+            if (error || !Array.isArray(data) || !data.length) return FALLBACK_PLANS;
+            cachedPlans = groupApiPlans(data as unknown as ApiPlan[]);
             return cachedPlans;
         })
         .catch(() => FALLBACK_PLANS);
@@ -279,6 +285,15 @@ export const PlanSelector: Component<PlanSelectorProps> = (props) => {
     const [billingInterval, setBillingInterval] = createSignal<'monthly' | 'yearly'>(
         initialParam?.endsWith('_yearly') ? 'yearly' : 'monthly'
     );
+
+    // Sync valid ?plan= URL parameter into parent selection on mount (fixes ignored landing plan links)
+    onMount(() => {
+        const param = urlPlanParam();
+        if (param && SAAS_PLAN_IDS.includes(param as SaasPlanId) && param !== props.selectedPlanId) {
+            setBillingInterval(param.endsWith('_yearly') ? 'yearly' : 'monthly');
+            props.onPlanChange(param as SaasPlanId);
+        }
+    });
 
     const resolvedPlans = () => plans() || cachedPlans;
 
@@ -441,9 +456,16 @@ export const PlanSelector: Component<PlanSelectorProps> = (props) => {
                                     </p>
                                 </div>
 
-                                {/* Free Accountant Callout */}
+                                {/* Trial + Free Accountant Callouts */}
+                                <Show when={plan.trialDays > 0}>
+                                    <div class="mt-3 px-2.5 py-1.5 rounded-lg bg-primary/10 border border-primary/20 text-[11px] font-semibold text-primary flex items-center gap-1.5 whitespace-nowrap">
+                                        <span class="size-1.5 rounded-full bg-primary shrink-0" />
+                                        <span class="truncate">{plan.trialDays} días de prueba gratis</span>
+                                    </div>
+                                </Show>
+
                                 <Show when={plan.freeAccountant}>
-                                    <div class="mt-3 px-2.5 py-1.5 rounded-lg bg-success/10 border border-success/20 text-[11px] font-medium text-success flex items-center gap-1.5 whitespace-nowrap">
+                                    <div class="mt-2 px-2.5 py-1.5 rounded-lg bg-success/10 border border-success/20 text-[11px] font-medium text-success flex items-center gap-1.5 whitespace-nowrap">
                                         <span class="size-1.5 rounded-full bg-success shrink-0" />
                                         <span class="truncate">Asiento de contador gratis</span>
                                     </div>

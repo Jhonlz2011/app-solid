@@ -38,7 +38,6 @@ import { ProfilePendingComponent } from './modules/profile/views/ProfilePage';
 const Dashboard = lazyRouteComponent(() => import('./modules/dashboard/views/Dashboard'));
 const NotFound = lazyRouteComponent(() => import('./shared/pages/NotFound'));
 const ProfilePage = lazyRouteComponent(() => import('./modules/profile/views/ProfilePage'));
-const VerifyEmailPage = lazyRouteComponent(() => import('./modules/auth/pages/VerifyEmail'));
 const CreateCompany = lazyRouteComponent(() => import('./modules/auth/pages/CreateCompany'));
 
 // --- ROOT ---
@@ -60,26 +59,6 @@ const isEmailVerified = (user: any): boolean => {
   // Si el campo no existe, asumir verificado (defensivo)
   return true;
 };
-
-const verifyEmailRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: 'verify-email',
-  validateSearch: (search: Record<string, unknown>) => ({
-    token: (search.token as string) || undefined,
-    email: (search.email as string) || undefined,
-  }),
-  beforeLoad: async ({ search }) => {
-    // Si viene un token en los parámetros de búsqueda, permitir cargar para verificarlo
-    if (search?.token) return;
-
-    const { useAuth } = await import('./modules/auth/store/auth.store');
-    const auth = useAuth();
-    if (auth.isAuthenticated() && isEmailVerified(auth.user())) {
-      throw redirect({ to: '/dashboard' });
-    }
-  },
-  component: VerifyEmailPage,
-});
 
 // --- PROTECTED LAYOUT ---
 // P1-5: Removed redundant connectSSE() from onMount — MainLayout.createEffect(isOnline()) is the
@@ -209,7 +188,6 @@ const crudLayout = createCrudLayout(layoutRoute);
 const routeTree = rootRoute.addChildren([
   indexRoute,
   authRoute,
-  verifyEmailRoute,
   layoutRoute.addChildren([
     dashboardRoute,
     createCompanyRoute,

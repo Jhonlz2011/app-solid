@@ -22,7 +22,6 @@ const CompanyDataSchema = Type.Object({
     contribuyenteEspecial: Type.Optional(Type.String()),
     taxRegimeType: Type.Optional(TaxRegimeTypeSchema),
     phone: Type.Optional(Type.String()),
-    cedula: Type.Optional(Type.String()),
     planId: Type.Optional(Type.Union([
         Type.Literal('free'),
         Type.Literal('starter_monthly'),
@@ -40,12 +39,34 @@ export const TenantRegisterBodySchema = Type.Composite([
     Type.Object({
         fullName: Type.String({ minLength: 3 }),
         username: Type.String({ minLength: 3, maxLength: 30, pattern: '^[a-z0-9._-]+$' }),
+        cedula: Type.String({ minLength: 10, maxLength: 10, pattern: '^\\d{10}$' }),
         email: Type.String({ format: 'email' }),
         password: Type.String({ minLength: 8, maxLength: 128 }),
     }),
 ]);
 
-export const TenantOnboardBodySchema = CompanyDataSchema;
+export const TenantOnboardBodySchema = Type.Composite([
+    CompanyDataSchema,
+    Type.Object({
+        cedula: Type.Optional(Type.String({ minLength: 10, maxLength: 10, pattern: '^\\d{10}$' })),
+    }),
+]);
+
+export const TenantRucLookupSriSchema = Type.Object({
+    razonSocial: Type.String(),
+    nombreComercial: Type.Union([Type.String(), Type.Null()]),
+    city: Type.Union([Type.String(), Type.Null()]),
+    isActive: Type.Boolean(),
+    isSociedad: Type.Boolean(),
+    isRimpe: Type.Boolean(),
+    obligadoContabilidad: Type.Boolean(),
+    isContribuyenteEspecial: Type.Boolean(),
+});
+
+export const TenantRucLookupResponseSchema = Type.Object({
+    available: Type.Boolean(),
+    sri: Type.Union([TenantRucLookupSriSchema, Type.Null()]),
+});
 
 export const TenantHandoffRequestBodySchema = Type.Object({
     organizationId: Type.String({ minLength: 1 }),
@@ -131,3 +152,4 @@ export type TenantRegisterResponseType = Static<typeof TenantRegisterResponseSch
 export type TenantBrandingType = Static<typeof TenantBrandingResponseSchema>;
 export type DiscoverTenantItemType = Static<typeof DiscoverTenantItemResponseSchema>;
 export type AuthUserResponseType = Static<typeof TenantRegisterUserResponseSchema>;
+export type TenantRucLookupResponseType = Static<typeof TenantRucLookupResponseSchema>;
