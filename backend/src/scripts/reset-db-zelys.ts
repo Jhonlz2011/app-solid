@@ -20,7 +20,7 @@ import postgres from 'postgres';
 import { resolveDatabaseSslMode, toPostgresSslOption } from '../core/db/postgres-options';
 import { redis, disconnectRedis } from '../core/cache/redis';
 
-const PROTECTED_BASE_TABLES = new Set([
+const EXCLUDED_FROM_TRUNCATE = new Set([
   'saas_features',
   'saas_plans',
   'saas_plan_features',
@@ -31,16 +31,18 @@ const PROTECTED_BASE_TABLES = new Set([
   // `uom` contains BOTH global rows (company_id IS NULL) and tenant rows (company_id IS NOT NULL).
   // Handled explicitly via DELETE WHERE company_id IS NOT NULL!
   'uom',
-  // `companies` is deleted via DELETE after child tables & tenant UOMs are cleared so PostgreSQL
-  // never cascades a TRUNCATE into `uom` global system rows.
+  // `organization` -> `companies` -> `uom` is a 2-hop FK chain.
+  // Both `companies` and `organization` MUST be cleared via explicit DELETE (never TRUNCATE CASCADE)
+  // so PostgreSQL never cascades a TRUNCATE down into global system `uom` rows.
   'companies',
+  'organization',
 ]);
 
 function quoteIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
 }
 
-async function getSummary(sql: postgres.Sql) {
+async function getSummary(sql: Pick<postgres.Sql, 'unsafe'>) {
   const safeCount = async (query: string) => {
     try {
       const rows = await sql.unsafe<Array<{ count: string }>>(query);
@@ -135,7 +137,7 @@ async function main() {
 
     const tablesToTruncate = tableRows
       .map((r) => r.tablename)
-      .filter((name) => !PROTECTED_BASE_TABLES.has(name));
+      .filter((name) => !EXCLUDED_FROM_TRUNCATE.has(name));
 
     console.log('📊 Estado actual de dbZelys:');
     console.log(`   [SE LIMPIAN]    user=${before.usersCount}, session=${before.sessionsCount}, account=${before.accountsCount}, organization=${before.orgsCount}, member=${before.membersCount}, companies=${before.companiesCount}`);
@@ -151,18 +153,18 @@ async function main() {
 
     console.log('\n⏳ Ejecutando limpieza quirúrgica en transacción atómica...');
 
-    await sql.begin(async (tx) => {
+    const after = await sql.begin(async (tx) => {
       // 1. Delete ONLY tenant-scoped UOMs (preserve global system UOMs where company_id IS NULL)
       await tx.unsafe('DELETE FROM "uom" WHERE company_id IS NOT NULL');
 
-      // 2. Truncate all tenant/auth/log tables EXCEPT `companies`, `uom` and the 7 base catalogs.
-      //    Note: TRUNCATE ... CASCADE never cascades UP to referenced parent tables (`uom`, `companies`, `saas_plans`).
+      // 2. Truncate all leaf/operational/auth tables EXCEPT `organization`, `companies`, `uom`, and the 7 base catalogs.
+      //    None of these tables is referenced by `organization`, `companies`, `uom`, or base catalogs.
       if (tablesToTruncate.length > 0) {
         const quotedList = tablesToTruncate.map(quoteIdent).join(', ');
         await tx.unsafe(`TRUNCATE TABLE ${quotedList} RESTART IDENTITY CASCADE`);
       }
 
-      // 3. Delete all companies and reset identity sequence cleanly (zero impact on global UOM rows)
+      // 3. Delete `companies` (resetting sequence) and then `organization` via explicit DELETE (no CASCADE into `uom`)
       await tx.unsafe('DELETE FROM "companies"');
       await tx.unsafe(`
         DO $$
@@ -174,18 +176,27 @@ async function main() {
           END IF;
         END $$;
       `);
+      await tx.unsafe('DELETE FROM "organization"');
+
+      // 4. Verify base catalog integrity INSIDE the transaction -> automatic ROLLBACK on any anomaly
+      const afterInTx = await getSummary(tx);
+      if (
+        afterInTx.plansCount !== before.plansCount ||
+        afterInTx.permissionsCount !== before.permissionsCount ||
+        afterInTx.menusCount !== before.menusCount ||
+        afterInTx.globalUomsCount !== before.globalUomsCount
+      ) {
+        throw new Error(
+          `Verificación post-limpieza falló (ROLLBACK aplicado): ` +
+          `plans ${before.plansCount}→${afterInTx.plansCount}, ` +
+          `permissions ${before.permissionsCount}→${afterInTx.permissionsCount}, ` +
+          `menus ${before.menusCount}→${afterInTx.menusCount}, ` +
+          `uom(globales) ${before.globalUomsCount}→${afterInTx.globalUomsCount}`,
+        );
+      }
+
+      return afterInTx;
     });
-
-    const after = await getSummary(sql);
-
-    if (
-      after.plansCount !== before.plansCount ||
-      after.permissionsCount !== before.permissionsCount ||
-      after.menusCount !== before.menusCount ||
-      after.globalUomsCount !== before.globalUomsCount
-    ) {
-      throw new Error('Verificación post-limpieza falló: los catálogos globales cambiaron inesperadamente');
-    }
 
     console.log('✅ PostgreSQL dbZelys limpiada correctamente:');
     console.log(`   Usuarios/Orgs/Empresas: user=${after.usersCount}, organization=${after.orgsCount}, companies=${after.companiesCount}, uom(tenant)=${after.tenantUomsCount}`);
