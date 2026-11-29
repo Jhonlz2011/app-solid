@@ -30,7 +30,7 @@ import {
     type ProductBodyType
 } from '@app/schema/backend';
 
-export const productRoutes = new Elysia({ prefix: '/products' })
+export const productRoutes = new Elysia({ prefix: '/products', tags: ['Products'] })
     .use(tenantGuard)
     .use(rbac)
 
@@ -100,14 +100,19 @@ export const productRoutes = new Elysia({ prefix: '/products' })
         }
 
         const urls: string[] = [];
-        for (const file of files) {
-            const arrayBuffer = await file.arrayBuffer();
-            const buffer = Buffer.from(arrayBuffer);
-            const url = await publicStorageService.optimizeAndUploadProductImage({
-                slug: companySlug,
-                rawFileBuffer: buffer,
-            });
-            urls.push(url);
+        const UPLOAD_BATCH_SIZE = 3;
+        for (let i = 0; i < files.length; i += UPLOAD_BATCH_SIZE) {
+            const batch = files.slice(i, i + UPLOAD_BATCH_SIZE);
+            const batchUrls = await Promise.all(
+                batch.map(async (file) => {
+                    const buffer = Buffer.from(await file.arrayBuffer());
+                    return publicStorageService.optimizeAndUploadProductImage({
+                        slug: companySlug,
+                        rawFileBuffer: buffer,
+                    });
+                })
+            );
+            urls.push(...batchUrls);
         }
 
         return { urls };

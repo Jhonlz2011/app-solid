@@ -1,7 +1,7 @@
 import { drizzlePostgres as drizzle, migrate } from '@app/schema';
 import postgres from 'postgres';
-import fs from 'fs';
-import path from 'path';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   resolveDatabaseSslMode,
   toPostgresSslOption,

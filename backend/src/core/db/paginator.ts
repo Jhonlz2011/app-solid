@@ -2,7 +2,6 @@ import { sql, and, eq, lt, gt, asc, desc, inArray, type AnyColumn, type SQL, typ
 import type { CursorMetaType, PaginatedResult as SchemaPaginatedResult } from '@app/schema/backend';
 import { db } from './db';
 import { cacheService } from '../cache/cache.service';
-import { createHash } from 'crypto';
 
 export type CursorDirection = 'first' | 'next' | 'prev' | 'last';
 
@@ -44,7 +43,7 @@ export class CursorPaginator<TTable extends Table<any> = Table<any>, TFilters = 
     }
 
     private hashKey(obj: unknown): string {
-        return createHash('md5').update(JSON.stringify(obj)).digest('hex').slice(0, 12);
+        return Bun.hash(JSON.stringify(obj)).toString(36);
     }
 
     encodeCursor(id: number | string): string {
@@ -97,9 +96,11 @@ export class CursorPaginator<TTable extends Table<any> = Table<any>, TFilters = 
 
             const [minResult, maxResult] = await Promise.all([minQuery, maxQuery]);
 
+            const rawMin = minResult[0]?.id;
+            const rawMax = maxResult[0]?.id;
             return {
-                minId: (minResult[0]?.id as number | string) ?? '',
-                maxId: (maxResult[0]?.id as number | string) ?? '',
+                minId: rawMin === undefined || rawMin === null ? '' : (typeof rawMin === 'number' ? rawMin : String(rawMin)),
+                maxId: rawMax === undefined || rawMax === null ? '' : (typeof rawMax === 'number' ? rawMax : String(rawMax)),
             };
         }, this.config.ttl ?? 120);
     }
@@ -129,8 +130,10 @@ export class CursorPaginator<TTable extends Table<any> = Table<any>, TFilters = 
 
         return cacheService.getOrSet(cacheKey, async () => {
             const conditions = this.config.buildConditions({ companyId, search, filters });
-            const total = await this.getCachedTotal(companyId, search, filters);
-            const { minId, maxId } = await this.getCachedBounds(companyId, search, filters);
+            const [total, { minId, maxId }] = await Promise.all([
+                this.getCachedTotal(companyId, search, filters),
+                this.getCachedBounds(companyId, search, filters),
+            ]);
 
             let effectiveLimit = limit;
             if (direction === 'last') {
@@ -193,11 +196,12 @@ export class CursorPaginator<TTable extends Table<any> = Table<any>, TFilters = 
             };
 
             if (ids.length > 0) {
+                // Rows are always returned in DESC order (newest/highest ID first, oldest/lowest ID last)
                 const firstId = ids[0];
                 const lastId = ids[ids.length - 1];
-                meta.hasPrevPage = firstId !== minId;
+                meta.hasPrevPage = firstId !== maxId;
                 meta.prevCursor = meta.hasPrevPage ? this.encodeCursor(firstId) : null;
-                meta.hasNextPage = lastId !== maxId;
+                meta.hasNextPage = lastId !== minId;
                 meta.nextCursor = meta.hasNextPage ? this.encodeCursor(lastId) : null;
             }
 

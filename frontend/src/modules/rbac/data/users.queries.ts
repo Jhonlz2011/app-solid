@@ -137,7 +137,7 @@ export function useUser(id: () => string | null | undefined) {
                         username: found.username,
                         email: found.email,
                         image: found.image,
-                        isActive: found.isActive,
+                        isActive: Boolean(found.isActive),
                         membershipStatus: found.membershipStatus ?? 'ACTIVE',
                         lastLogin: found.lastLogin,
                         entityId: found.entityId,
@@ -147,7 +147,7 @@ export function useUser(id: () => string | null | undefined) {
                             name: r.name,
                             description: (r.description ?? null) as string | null,
                         })),
-                        isGlobalUser: (found as any).isGlobalUser ?? false,
+                        isGlobalUser: Boolean((found as any).isGlobalUser),
                     };
                 }
             }

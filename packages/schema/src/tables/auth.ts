@@ -1,21 +1,15 @@
-import { customType, text, integer, boolean, timestamp, primaryKey, smallint, foreignKey, index, uniqueIndex, unique, uuid } from 'drizzle-orm/pg-core';
-import { v7 as uuidv7 } from 'uuid';
+import { text, integer, boolean, timestamp, primaryKey, smallint, foreignKey, index, uniqueIndex, unique, uuid } from 'drizzle-orm/pg-core';
 import { pgTableV2, TZ, tenantPolicy } from '../utils';
 import { entities } from './entities';
 import { companies } from './config';
 import { menuItemStatusEnum } from '../enums';
-
-// Custom Type para INET: Validación nativa de IPs en Postgres
-const inet = customType<{ data: string }>({
-  dataType() { return 'inet'; },
-});
 
 // ============================================================================
 // 1. BETTER-AUTH CORE TABLES (Application-Level UUIDv7 + PostgreSQL 18 Native)
 // ============================================================================
 
 export const user = pgTableV2("user", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     name: text("name").notNull(),
     email: text("email").notNull(),
     emailVerified: boolean("email_verified").default(false).notNull(),
@@ -42,7 +36,7 @@ export const user = pgTableV2("user", {
 ]);
 
 export const session = pgTableV2("session", {
-    id: text("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: text("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     expiresAt: timestamp("expires_at", TZ).notNull(),
     token: text("token").notNull().unique(),
     createdAt: timestamp("created_at", TZ).defaultNow().notNull(),
@@ -58,7 +52,7 @@ export const session = pgTableV2("session", {
 ]);
 
 export const account = pgTableV2("account", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     accountId: text("account_id").notNull(),
     providerId: text("provider_id").notNull(),
     userId: uuid("user_id").references(() => user.id, { onDelete: 'cascade' }).notNull(),
@@ -77,7 +71,7 @@ export const account = pgTableV2("account", {
 ]);
 
 export const verification = pgTableV2("verification", {
-    id: text("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: text("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     identifier: text("identifier").notNull(),
     value: text("value").notNull(),
     expiresAt: timestamp("expires_at", TZ).notNull(),
@@ -92,7 +86,7 @@ export const verification = pgTableV2("verification", {
 // ============================================================================
 
 export const organization = pgTableV2("organization", {
-    id: text("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: text("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     name: text("name").notNull(),
     slug: text("slug").unique(),
     logo: text("logo"),
@@ -106,7 +100,7 @@ export const organization = pgTableV2("organization", {
  * (client/supplier/employee) within each company context.
  */
 export const member = pgTableV2("member", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     organizationId: text("organization_id").references(() => organization.id, { onDelete: 'cascade' }).notNull(),
     userId: uuid("user_id").references(() => user.id, { onDelete: 'cascade' }).notNull(),
     role: text("role").default("member").notNull(),
@@ -123,7 +117,7 @@ export const member = pgTableV2("member", {
 ]);
 
 export const invitation = pgTableV2("invitation", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     organizationId: text("organization_id").references(() => organization.id, { onDelete: 'cascade' }).notNull(),
     email: text("email").notNull(),
     role: text("role"),
@@ -136,9 +130,9 @@ export const invitation = pgTableV2("invitation", {
     index("idx_invitation_email").on(t.email),
 ]);
 
-// Better-Auth Two-Factor & Passkey Plugins
+// Better-Auth Two-Factor Plugin (schema validated at runtime by Better Auth 1.7+)
 export const twoFactor = pgTableV2("two_factor", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     secret: text("secret").notNull(),
     backupCodes: text("backup_codes").notNull(),
     userId: uuid("user_id").references(() => user.id, { onDelete: 'cascade' }).notNull(),
@@ -149,25 +143,9 @@ export const twoFactor = pgTableV2("two_factor", {
     uniqueIndex("idx_two_factor_user_unique").on(t.userId),
 ]);
 
-export const passkey = pgTableV2("passkey", {
-    id: text("id").primaryKey(),
-    name: text("name"),
-    publicKey: text("public_key").notNull(),
-    userId: uuid("user_id").references(() => user.id, { onDelete: 'cascade' }).notNull(),
-    credentialID: text("credential_i_d").notNull(),
-    counter: integer("counter").notNull(),
-    deviceType: text("device_type").notNull(),
-    backedUp: boolean("backed_up").notNull(),
-    transports: text("transports"),
-    createdAt: timestamp("created_at", TZ),
-}, (t) => [
-    index("idx_passkey_user").on(t.userId),
-]);
-
 // Backward compatibility aliases
 export const authUsers = user;
 export const sessions = session;
-export const authVerificationTokens = verification;
 
 // ============================================================================
 // 2. RBAC & PERMISSIONS SYSTEM

@@ -8,12 +8,11 @@ import { SYSTEM_ROLES } from '@app/schema/enums';
 import { getRbacPermissionDescription } from '@app/schema/utils';
 import { cacheService } from '../../core/cache';
 import {
-    invalidateUserRbacCache,
+    invalidateUsersRbacCache,
     invalidateUserFacetsCache,
     invalidateRolesListCache,
     assertCanManageRole,
-    isUserSuperadmin,
-    getUserPermissions,
+    getUserAuthContext,
 } from './rbac.permission.service';
 import { getTenantEntitlements, hasUsableSubscription } from '../saas/entitlements.service';
 import { resolveAllowedModulesFromFeatures } from '@app/schema/backend';
@@ -77,7 +76,8 @@ async function validateAndReplaceRolePermissionsInTx(
         }
     }
 
-    const callerIsSuper = await isUserSuperadmin(currentUserId, companyId);
+    const callerCtx = await getUserAuthContext(currentUserId, companyId);
+    const callerIsSuper = callerCtx.roles.includes(SYSTEM_ROLES.SUPERADMIN);
     if (!callerIsSuper) {
         // Prevent modifying permissions of any role the caller themselves holds (self-escalation)
         const [callerHoldsRole] = await tx
@@ -129,7 +129,7 @@ async function validateAndReplaceRolePermissionsInTx(
 
         // 3. Anti-escalation: non-superadmin can only grant permissions they themselves possess
         if (!callerIsSuper) {
-            const callerPermissions = new Set(await getUserPermissions(currentUserId, companyId));
+            const callerPermissions = new Set(callerCtx.permissions);
             const unauthorizedSlugs = uniqueSlugs.filter(slug => !callerPermissions.has(slug));
             if (unauthorizedSlugs.length > 0) {
                 throw new DomainError(
@@ -403,7 +403,7 @@ export async function updateRole(
     await Promise.all([
         invalidateRolesListCache(companyId),
         invalidateUserFacetsCache(companyId),
-        ...usersWithRole.map(({ userId }) => invalidateUserRbacCache(userId, companyId)),
+        invalidateUsersRbacCache(usersWithRole.map((u) => u.userId), companyId),
     ]);
 
     broadcastToTenant(companyId, RealtimeEvents.ROLE.UPDATED, { id }, RealtimeEvents.ROOMS.USERS);
@@ -486,7 +486,7 @@ export async function deleteRole(id: number, currentUserId: string | number, com
     });
 
     await Promise.all([
-        ...usersWithRole.map(({ userId }) => invalidateUserRbacCache(userId, role.company_id)),
+        invalidateUsersRbacCache(usersWithRole.map((u) => u.userId), role.company_id),
         invalidateUserFacetsCache(companyId),
         invalidateRolesListCache(companyId),
     ]);
@@ -615,7 +615,7 @@ export async function updateRolePermissions(
     );
 
     await Promise.all([
-        ...usersWithRole.map(({ userId }) => invalidateUserRbacCache(userId, role.company_id)),
+        invalidateUsersRbacCache(usersWithRole.map((u) => u.userId), role.company_id),
         invalidateRolesListCache(companyId),
     ]);
 

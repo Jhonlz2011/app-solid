@@ -1,4 +1,3 @@
-import { v7 as uuidv7 } from 'uuid';
 import { eq, and } from '@app/schema';
 import { authUsers, account } from '@app/schema/tables';
 import type { Tx } from '../../core/db';
@@ -24,7 +23,7 @@ export async function createCredentialIdentity(tx: Tx, input: CreateCredentialId
   const [createdUser] = await tx
     .insert(authUsers)
     .values({
-      id: input.id ?? uuidv7(),
+      id: input.id ?? Bun.randomUUIDv7(),
       name: input.name,
       email: input.email,
       username: input.username,
@@ -60,7 +59,7 @@ export async function ensureCredentialAccount(tx: Tx, userId: string, passwordHa
   const [created] = await tx
     .insert(account)
     .values({
-      id: uuidv7(),
+      id: Bun.randomUUIDv7(),
       accountId: userId,
       providerId: 'credential',
       userId,

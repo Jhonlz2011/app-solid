@@ -19,6 +19,29 @@ function extractSkuFromDetail(detail?: string): string {
     return match?.[1] ?? detail;
 }
 
+function rethrowProductConstraintError(err: unknown): never {
+    const raw = err as { cause?: Record<string, unknown>; code?: string; constraint_name?: string; constraint?: string; detail?: string };
+    const pgErr = (raw?.cause && typeof raw.cause === 'object' && 'code' in raw.cause ? raw.cause : raw) as {
+        code?: string;
+        constraint_name?: string;
+        constraint?: string;
+        detail?: string;
+    };
+    if (pgErr?.code === '23505') {
+        const constraint = pgErr.constraint_name ?? pgErr.constraint;
+        if (constraint === 'unq_variant_sku_company') {
+            throw new DomainError(`SKU duplicado: ${extractSkuFromDetail(pgErr.detail)}`, 409);
+        }
+        if (constraint === 'unq_variant_default') {
+            throw new DomainError('Debe haber solo una variante predeterminada por producto', 409);
+        }
+        if (constraint === 'unq_prod_component') {
+            throw new DomainError('Componente duplicado en la lista de materiales', 409);
+        }
+    }
+    throw err;
+}
+
 export function validateProductPayload(payload: ProductBodyType, productId?: number) {
     if (!payload.variants?.length) {
         throw new DomainError('El producto debe tener al menos una variante', 400);
@@ -145,16 +168,8 @@ export async function createProduct(payload: ProductBodyType, userId: string, co
             }
 
             return newProduct;
-        } catch (err: any) {
-            if (err.code === '23505') {
-                if (err.constraint === 'unq_variant_sku_company')
-                    throw new DomainError(`SKU duplicado: ${extractSkuFromDetail(err.detail)}`, 409);
-                if (err.constraint === 'unq_variant_default')
-                    throw new DomainError('Debe haber solo una variante predeterminada por producto', 409);
-                if (err.constraint === 'unq_prod_component')
-                    throw new DomainError('Componente duplicado en la lista de materiales', 409);
-            }
-            throw err;
+        } catch (err) {
+            rethrowProductConstraintError(err);
         }
     });
 
@@ -205,7 +220,7 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
             const [currentProduct] = await tx
                 .select({ image_urls: products.image_urls })
                 .from(products)
-                .where(eq(products.id, productId));
+                .where(and(eq(products.id, productId), eq(products.company_id, companyId)));
             oldImageUrls = (currentProduct?.image_urls as string[] | null) ?? [];
 
             const [updatedProduct] = await tx
@@ -236,7 +251,10 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
                     if (hasRefs) {
                         await tx.update(productVariants)
                             .set({ is_active: false })
-                            .where(eq(productVariants.id, variantId));
+                            .where(and(
+                                eq(productVariants.id, variantId),
+                                eq(productVariants.company_id, companyId)
+                            ));
                     } else {
                         await tx.delete(productVariants)
                             .where(and(
@@ -270,7 +288,10 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
                     if (v.id != null && existingIds.has(v.id)) {
                         await tx.update(productVariants)
                             .set(values)
-                            .where(eq(productVariants.id, v.id));
+                            .where(and(
+                                eq(productVariants.id, v.id),
+                                eq(productVariants.company_id, companyId)
+                            ));
                     } else {
                         await tx.insert(productVariants).values(values);
                     }
@@ -303,16 +324,8 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
             }
 
             return updatedProduct;
-        } catch (err: any) {
-            if (err.code === '23505') {
-                if (err.constraint === 'unq_variant_sku_company')
-                    throw new DomainError(`SKU duplicado: ${extractSkuFromDetail(err.detail)}`, 409);
-                if (err.constraint === 'unq_variant_default')
-                    throw new DomainError('Debe haber solo una variante predeterminada por producto', 409);
-                if (err.constraint === 'unq_prod_component')
-                    throw new DomainError('Componente duplicado en la lista de materiales', 409);
-            }
-            throw err;
+        } catch (err) {
+            rethrowProductConstraintError(err);
         }
     });
 
@@ -338,7 +351,7 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
 // =============================================================================
 
 export async function deactivateProduct(productId: number, userId: string, companyId: number) {
-    return db.transaction(async (tx) => {
+    await db.transaction(async (tx) => {
         const [updated] = await tx
             .update(products)
             .set({ is_active: false, updated_at: new Date(), updated_by: userId })
@@ -350,15 +363,15 @@ export async function deactivateProduct(productId: number, userId: string, compa
         await tx.update(productVariants)
             .set({ is_active: false })
             .where(and(eq(productVariants.product_id, productId), eq(productVariants.company_id, companyId)));
-
-        cacheService.invalidate(`products:c${companyId}:*`);
-        broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', id: productId, is_active: false }, 'products');
-        return { success: true };
     });
+
+    await cacheService.invalidate(`products:c${companyId}:*`);
+    broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', id: productId, is_active: false }, 'products');
+    return { success: true };
 }
 
 export async function restoreProduct(productId: number, userId: string, companyId: number) {
-    return db.transaction(async (tx) => {
+    await db.transaction(async (tx) => {
         const [updated] = await tx
             .update(products)
             .set({ is_active: true, updated_at: new Date(), updated_by: userId })
@@ -370,11 +383,11 @@ export async function restoreProduct(productId: number, userId: string, companyI
         await tx.update(productVariants)
             .set({ is_active: true })
             .where(and(eq(productVariants.product_id, productId), eq(productVariants.company_id, companyId)));
-
-        cacheService.invalidate(`products:c${companyId}:*`);
-        broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', id: productId, is_active: true }, 'products');
-        return { success: true };
     });
+
+    await cacheService.invalidate(`products:c${companyId}:*`);
+    broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', id: productId, is_active: true }, 'products');
+    return { success: true };
 }
 
 export async function hardDeleteProduct(productId: number, companyId: number) {
@@ -403,7 +416,7 @@ export async function hardDeleteProduct(productId: number, companyId: number) {
     const variantImages = await db
         .select({ image_urls: productVariants.image_urls })
         .from(productVariants)
-        .where(eq(productVariants.product_id, productId));
+        .where(and(eq(productVariants.product_id, productId), eq(productVariants.company_id, companyId)));
 
     const [deleted] = await db
         .delete(products)
@@ -427,7 +440,7 @@ export async function hardDeleteProduct(productId: number, companyId: number) {
         ).catch(err => console.warn('[R2] Deferred product image cleanup failed:', err));
     }
 
-    cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.invalidate(`products:c${companyId}:*`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.DELETED, { type: 'product', id: productId }, 'products');
     return { success: true };
 }
@@ -449,7 +462,7 @@ export async function bulkDeactivateProducts(ids: number[], userId: string, comp
             .where(and(inArray(productVariants.product_id, ids), eq(productVariants.company_id, companyId)));
     });
 
-    cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.invalidate(`products:c${companyId}:*`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', ids, is_active: false }, 'products');
     return { affected: ids.length };
 }
@@ -467,7 +480,7 @@ export async function bulkRestoreProducts(ids: number[], userId: string, company
             .where(and(inArray(productVariants.product_id, ids), eq(productVariants.company_id, companyId)));
     });
 
-    cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.invalidate(`products:c${companyId}:*`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', ids, is_active: true }, 'products');
     return { affected: ids.length };
 }

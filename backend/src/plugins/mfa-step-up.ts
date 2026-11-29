@@ -1,14 +1,21 @@
 import { Elysia } from 'elysia';
-import { eq } from '@app/schema';
-import { user } from '@app/schema/tables';
-import { adminDb } from '../core/db';
 import { redis } from '../core/cache/redis';
+import { getCachedUserSecurityFlags } from '../core/cache/auth-cache';
 import { DomainError, ForbiddenError, UnauthorizedError } from '../core/errors';
 
 const MFA_STEP_UP_TTL_SECONDS = 15 * 60;
 
 function stepUpKey(sessionId: string): string {
   return `auth:mfa-step-up:${sessionId}`;
+}
+
+function normalizePathname(url: string): string {
+  try {
+    const pathname = new URL(url).pathname;
+    return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -22,16 +29,21 @@ export async function markMfaStepUp(sessionId: string): Promise<void> {
 /**
  * Sensitive tenant mutations must call this guard. Users without MFA keep
  * the normal session flow; users with MFA enabled need a recent 2FA proof.
- * Redis failures are fail-closed for the protected operation.
+ * Uses cached user security flags (0 PG queries in steady state) and fails
+ * closed (503) if Redis is unavailable.
  */
-export async function requireMfaStepUp(userId: string, sessionId: string): Promise<void> {
-  const [securityUser] = await adminDb
-    .select({ twoFactorEnabled: user.twoFactorEnabled })
-    .from(user)
-    .where(eq(user.id, userId))
-    .limit(1);
+export async function requireMfaStepUp(
+  userId: string,
+  sessionId: string,
+  knownTwoFactorEnabled?: boolean,
+): Promise<void> {
+  let twoFactorEnabled = knownTwoFactorEnabled;
+  if (twoFactorEnabled === undefined) {
+    const flags = await getCachedUserSecurityFlags(userId);
+    twoFactorEnabled = Boolean(flags?.twoFactorEnabled);
+  }
 
-  if (!securityUser?.twoFactorEnabled) return;
+  if (!twoFactorEnabled) return;
 
   let verified: string | null;
   try {
@@ -46,20 +58,26 @@ export async function requireMfaStepUp(userId: string, sessionId: string): Promi
 }
 
 /**
- * Elysia plugin for sensitive mutation routes. Read-only GETs are not blocked;
- * role, membership, billing and administrative writes are.
+ * Elysia plugin for sensitive mutation routes. Read-only GETs, MFA verification itself,
+ * and basic personal profile edits (PUT /api/profile) are exempt; role, membership,
+ * billing, company config, session revocation and security writes require MFA step-up.
  */
-export const mfaStepUp = (app: Elysia) => app.onBeforeHandle(
-  async ({ request, currentUserId, currentSessionId }: {
-    request: Request;
-    currentUserId?: string | number;
-    currentSessionId?: string;
-  }) => {
-    if (new URL(request.url).pathname.endsWith('/profile/security/mfa/verify')) return;
+export const mfaStepUp = new Elysia({ name: 'mfa-step-up' })
+  .onBeforeHandle({ as: 'scoped' }, async (ctx) => {
+    const { request, currentUserId, currentSessionId, twoFactorEnabled } = ctx as typeof ctx & {
+      currentUserId?: string | number;
+      currentSessionId?: string;
+      twoFactorEnabled?: boolean;
+    };
     if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return;
+
+    const pathname = normalizePathname(request.url);
+    if (pathname.endsWith('/profile/security/mfa/verify')) return;
+    // Exempt basic personal display name / username updates while protecting password & session revocations
+    if (request.method === 'PUT' && (pathname === '/api/profile' || pathname === '/profile')) return;
+
     if (!currentUserId || !currentSessionId) {
       throw new UnauthorizedError('Sesión requerida');
     }
-    await requireMfaStepUp(String(currentUserId), currentSessionId);
-  },
-);
+    await requireMfaStepUp(String(currentUserId), currentSessionId, twoFactorEnabled);
+  });

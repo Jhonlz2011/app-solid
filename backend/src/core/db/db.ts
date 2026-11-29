@@ -2,7 +2,7 @@ import { drizzlePostgres as drizzle, sql } from '@app/schema';
 import postgres from 'postgres';
 import { env } from '../../config/env';
 import * as schema from '@app/schema';
-import { AsyncLocalStorage } from 'async_hooks';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { toPostgresSslOption } from './postgres-options';
 
 export interface TenantContext {

@@ -3,7 +3,7 @@ import { authGuard } from '../../plugins/auth-guard';
 import { geonamesService } from './geonames.service';
 import { GeoNameCitySchema, GeoNameSearchQuerySchema } from '@app/schema/backend';
 
-export const geonamesRoutes = new Elysia({ prefix: '/geonames' })
+export const geonamesRoutes = new Elysia({ prefix: '/geonames', tags: ['References'] })
     .use(authGuard)
     .get(
         '/cities',

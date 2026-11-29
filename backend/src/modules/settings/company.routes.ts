@@ -1,5 +1,6 @@
 import { Elysia } from 'elysia';
 import { tenantGuard } from '../../plugins/tenant-guard';
+import { mfaStepUp } from '../../plugins/mfa-step-up';
 import { rbac } from '../../plugins/rbac';
 import { companyService } from './company.service';
 import { publicStorageService } from '../../core/storage';
@@ -23,8 +24,9 @@ const resolveCompanySlug = async (companyId: number): Promise<string | null> => 
   return company?.slug ?? null;
 };
 
-export const companyRoutes = new Elysia({ prefix: '/settings/company' })
+export const companyRoutes = new Elysia({ prefix: '/settings/company', tags: ['Settings'] })
   .use(tenantGuard)
+  .use(mfaStepUp)
   .use(rbac)
   // GET and PATCH don't need slug — removed derive() to save 1 SELECT per request
   .get('/', async ({ currentCompanyId }) => {

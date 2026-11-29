@@ -1,0 +1,435 @@
+import { describe, expect, it, spyOn } from 'bun:test';
+import { Elysia } from 'elysia';
+import { apiApp } from '../src/server';
+import { auth, resolveRequestTenantSlug } from '../src/config/better-auth';
+import { extractIpFromHeaders } from '../src/plugins/ip';
+import { authGuard } from '../src/plugins/auth-guard';
+import { tenantGuard } from '../src/plugins/tenant-guard';
+import { mfaStepUp } from '../src/plugins/mfa-step-up';
+import { errorHandlerPlugin } from '../src/plugins/error-handler';
+import { redis } from '../src/core/cache/redis';
+import { emailService } from '../src/core/email';
+import {
+  assertCallerContextCanManageRole,
+  getEffectiveRolePriority,
+} from '../src/modules/rbac/rbac.permission.service';
+
+describe('Better Auth surface hardening (blocked sign-up & organization mutations)', () => {
+  function mockBetterAuthRedis() {
+    const store = new Map<string, string>();
+    const getSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => store.get(key) ?? null) as typeof redis.get);
+    const setSpy = spyOn(redis, 'set').mockImplementation((async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }) as typeof redis.set);
+    const unlinkSpy = spyOn(redis, 'unlink').mockImplementation((async (...keys: string[]) => {
+      for (const k of keys) store.delete(k);
+      return keys.length;
+    }) as typeof redis.unlink);
+    const sendSpy = spyOn(redis, 'send').mockImplementation((async (cmd: string) => {
+      if (cmd === 'EVAL') return 1;
+      if (cmd === 'GETDEL') return null;
+      return 'OK';
+    }) as typeof redis.send);
+
+    return () => {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+      unlinkSpy.mockRestore();
+      sendSpy.mockRestore();
+    };
+  }
+
+  it('blocks direct POST /api/auth/sign-up/email with 403 SIGNUP_DISABLED', async () => {
+    const restoreRedis = mockBetterAuthRedis();
+    try {
+      const res = await apiApp.handle(
+        new Request('http://localhost/api/auth/sign-up/email', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            origin: 'http://localhost:5173',
+          },
+          body: JSON.stringify({
+            email: 'attacker@example.com',
+            password: 'Password123!',
+            name: 'Attacker',
+          }),
+        }),
+      );
+
+      expect(res.status).toBe(403);
+      const body = await res.json();
+      expect(body.code).toBe('SIGNUP_DISABLED');
+    } finally {
+      restoreRedis();
+    }
+  });
+
+  it('blocks unauthorized Better Auth organization plugin mutation endpoints with 403 ENDPOINT_DISABLED', async () => {
+    const restoreRedis = mockBetterAuthRedis();
+    const blockedEndpoints = [
+      { method: 'POST', path: '/api/auth/organization/delete', body: { organizationId: 'org-1' } },
+      { method: 'POST', path: '/api/auth/organization/update', body: { data: { name: 'Hacked' } } },
+      { method: 'POST', path: '/api/auth/organization/invite-member', body: { email: 'x@y.com', role: 'admin' } },
+      { method: 'POST', path: '/api/auth/organization/remove-member', body: { memberIdOrEmail: 'x@y.com' } },
+      { method: 'POST', path: '/api/auth/organization/update-member-role', body: { memberId: 'm-1', role: 'owner' } },
+      { method: 'POST', path: '/api/auth/organization/leave', body: { organizationId: 'org-1' } },
+    ];
+
+    try {
+      for (const ep of blockedEndpoints) {
+        const res = await apiApp.handle(
+          new Request(`http://localhost${ep.path}`, {
+            method: ep.method,
+            headers: {
+              'Content-Type': 'application/json',
+              origin: 'http://localhost:5173',
+            },
+            body: JSON.stringify(ep.body),
+          }),
+        );
+        expect(res.status).toBe(403);
+        const data = await res.json();
+        expect(data.code).toBe('ENDPOINT_DISABLED');
+      }
+    } finally {
+      restoreRedis();
+    }
+  });
+});
+
+describe('IP extraction anti-spoofing & tenant slug isolation', () => {
+  it('ignores spoofable x-client-ip and prioritizes cf-connecting-ip > x-real-ip', () => {
+    const spoofed = extractIpFromHeaders(
+      new Headers({
+        'x-client-ip': '198.51.100.99',
+        'x-real-ip': '203.0.113.10',
+      }),
+    );
+    expect(spoofed.ipAddress).toBe('203.0.113.10');
+
+    const cfFirst = extractIpFromHeaders(
+      new Headers({
+        'cf-connecting-ip': '::ffff:203.0.113.77',
+        'x-real-ip': '10.0.0.1',
+      }),
+    );
+    expect(cfFirst.ipAddress).toBe('203.0.113.77');
+  });
+
+  it('resolves tenant slug from Host or trusted Origin and rejects untrusted origins', () => {
+    expect(
+      resolveRequestTenantSlug(new Request('https://acme.zelys.app/api/products', { headers: { host: 'acme.zelys.app' } })),
+    ).toBe('acme');
+
+    expect(
+      resolveRequestTenantSlug(
+        new Request('https://api.zelys.app/api/products', {
+          headers: { host: 'api.zelys.app', origin: 'https://beta.zelys.app' },
+        }),
+      ),
+    ).toBe('beta');
+
+    expect(
+      resolveRequestTenantSlug(
+        new Request('https://api.zelys.app/api/products', {
+          headers: { host: 'api.zelys.app', origin: 'https://acme.evil.example' },
+        }),
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveRequestTenantSlug(new Request('https://in.zelys.app/api/profile/me', { headers: { host: 'in.zelys.app' } })),
+    ).toBeNull();
+  });
+
+  it('never falls back to session.activeOrganizationId when an unknown tenant slug is requested', async () => {
+    const getSessionSpy = spyOn(auth.api, 'getSession').mockResolvedValue({
+      user: {
+        id: 'user-1',
+        email: 'user@zelys.app',
+        name: 'User',
+        emailVerified: true,
+        isActive: true,
+        mustChangePassword: false,
+        twoFactorEnabled: false,
+      },
+      session: {
+        id: 'sess-1',
+        userId: 'user-1',
+        token: 'tok-1',
+        activeOrganizationId: 'org-company-a',
+      },
+    } as any);
+
+    const redisGetSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => {
+      if (key === 'auth:user_flags:user-1') {
+        return JSON.stringify({
+          isActive: true,
+          emailVerified: true,
+          mustChangePassword: false,
+          twoFactorEnabled: false,
+        });
+      }
+      if (key === 'tenant:slug:ghost-tenant') {
+        return '__NONE__';
+      }
+      if (key === 'org_to_company:org-company-a') {
+        return '1';
+      }
+      if (key === 'auth:member:org-company-a:user-1') {
+        return JSON.stringify({ status: 'ACTIVE', entityId: null });
+      }
+      return null;
+    }) as typeof redis.get);
+
+    try {
+      const app = new Elysia({ prefix: '/api' })
+        .use(errorHandlerPlugin)
+        .use(tenantGuard)
+        .get('/secret-data', ({ currentCompanyId }) => ({ companyId: currentCompanyId }));
+
+      const res = await app.handle(
+        new Request('https://api.zelys.app/api/secret-data', {
+          headers: {
+            host: 'api.zelys.app',
+            origin: 'https://ghost-tenant.zelys.app',
+          },
+        }),
+      );
+
+      // Must reject with 403 instead of leaking org-company-a!
+      expect(res.status).toBe(403);
+    } finally {
+      getSessionSpy.mockRestore();
+      redisGetSpy.mockRestore();
+    }
+  });
+
+  it('enforces mustChangePassword globally in authGuard across non-RBAC routes while allowing recovery endpoints', async () => {
+    const getSessionSpy = spyOn(auth.api, 'getSession').mockResolvedValue({
+      user: {
+        id: 'user-temp-pw',
+        email: 'temp@zelys.app',
+        name: 'Temp User',
+        emailVerified: true,
+        isActive: true,
+        mustChangePassword: true,
+        twoFactorEnabled: false,
+      },
+      session: {
+        id: 'sess-temp',
+        userId: 'user-temp-pw',
+        token: 'tok-temp',
+        activeOrganizationId: 'org-temp',
+      },
+    } as any);
+
+    const redisGetSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => {
+      if (key === 'auth:user_flags:user-temp-pw') {
+        return JSON.stringify({
+          isActive: true,
+          emailVerified: true,
+          mustChangePassword: true,
+          twoFactorEnabled: false,
+        });
+      }
+      if (key === 'org_to_company:org-temp') {
+        return '99';
+      }
+      if (key === 'auth:member:org-temp:user-temp-pw') {
+        return JSON.stringify({ status: 'ACTIVE', entityId: null });
+      }
+      if (key === 'rbac:auth_ctx:user-temp-pw:99') {
+        return JSON.stringify({ roles: [], permissions: [], maxPriority: -1 });
+      }
+      return null;
+    }) as typeof redis.get);
+
+    try {
+      const app = new Elysia({ prefix: '/api' })
+        .use(errorHandlerPlugin)
+        .use(authGuard)
+        .get('/entities', () => ({ ok: true }))
+        .get('/profile/me', () => ({ me: true }))
+        .post('/profile/security/password', () => ({ changed: true }));
+
+      // Blocked on non-RBAC ERP route
+      const blocked = await app.handle(
+        new Request('https://in.zelys.app/api/entities', { headers: { host: 'in.zelys.app' } }),
+      );
+      expect(blocked.status).toBe(403);
+      expect((await blocked.json()).code).toBe('PASSWORD_CHANGE_REQUIRED');
+
+      // Allowed on recovery endpoints
+      const meRes = await app.handle(
+        new Request('https://in.zelys.app/api/profile/me', { headers: { host: 'in.zelys.app' } }),
+      );
+      expect(meRes.status).toBe(200);
+
+      const pwRes = await app.handle(
+        new Request('https://in.zelys.app/api/profile/security/password', {
+          method: 'POST',
+          headers: { host: 'in.zelys.app' },
+        }),
+      );
+      expect(pwRes.status).toBe(200);
+    } finally {
+      getSessionSpy.mockRestore();
+      redisGetSpy.mockRestore();
+    }
+  });
+});
+
+describe('MFA Step-Up zero-PG verification & SSE cookie-only auth', () => {
+  it('enforces mfaStepUp on sensitive writes, exempts PUT /api/profile, and fails closed (503) on Redis error', async () => {
+    let redisStepUpValue: string | null | Error = null;
+    const redisGetSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => {
+      if (key.startsWith('auth:mfa-step-up:')) {
+        if (redisStepUpValue instanceof Error) throw redisStepUpValue;
+        return redisStepUpValue;
+      }
+      return null;
+    }) as typeof redis.get);
+
+    try {
+      const mockAuth = new Elysia({ name: 'mock-mfa-auth' }).derive({ as: 'scoped' }, ({ request }) => ({
+        currentUserId: 'u-mfa',
+        currentSessionId: 's-mfa',
+        twoFactorEnabled: request.headers.get('x-mfa-enabled') === 'true',
+      }));
+
+      const app = new Elysia({ prefix: '/api' })
+        .use(errorHandlerPlugin)
+        .use(mockAuth)
+        .use(mfaStepUp)
+        .put('/profile', () => ({ updated: true }))
+        .post('/rbac/roles', () => ({ created: true }));
+
+      // 1. User without 2FA -> passes immediately
+      const noMfa = await app.handle(
+        new Request('http://localhost/api/rbac/roles', {
+          method: 'POST',
+          headers: { 'x-mfa-enabled': 'false' },
+        }),
+      );
+      expect(noMfa.status).toBe(200);
+
+      // 2. User with 2FA, no step-up -> blocked on RBAC mutation (403)
+      redisStepUpValue = null;
+      const blocked = await app.handle(
+        new Request('http://localhost/api/rbac/roles', {
+          method: 'POST',
+          headers: { 'x-mfa-enabled': 'true' },
+        }),
+      );
+      expect(blocked.status).toBe(403);
+
+      // 3. User with 2FA, no step-up -> EXEMPT on PUT /api/profile
+      const profileExempt = await app.handle(
+        new Request('http://localhost/api/profile', {
+          method: 'PUT',
+          headers: { 'x-mfa-enabled': 'true' },
+        }),
+      );
+      expect(profileExempt.status).toBe(200);
+
+      // 4. User with 2FA + active step-up marker -> allowed
+      redisStepUpValue = '1';
+      const allowed = await app.handle(
+        new Request('http://localhost/api/rbac/roles', {
+          method: 'POST',
+          headers: { 'x-mfa-enabled': 'true' },
+        }),
+      );
+      expect(allowed.status).toBe(200);
+
+      // 5. Redis error -> fail closed (503)
+      redisStepUpValue = new Error('Redis down');
+      const failClosed = await app.handle(
+        new Request('http://localhost/api/rbac/roles', {
+          method: 'POST',
+          headers: { 'x-mfa-enabled': 'true' },
+        }),
+      );
+      expect(failClosed.status).toBe(503);
+    } finally {
+      redisGetSpy.mockRestore();
+    }
+  });
+
+  it('rejects SSE connections that pass ?token= in URL without a valid session cookie', async () => {
+    const res = await apiApp.handle(
+      new Request('http://localhost/api/sse?token=fake-secret-session-token&slug=acme'),
+    );
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('RBAC hierarchy checks & change-email confirmation XSS escaping', () => {
+  it('enforces strict role hierarchy and system role protection in assertCallerContextCanManageRole', () => {
+    expect(getEffectiveRolePriority({ name: 'superadmin', priority: 0 })).toBe(100);
+    expect(getEffectiveRolePriority({ name: 'admin', priority: 0 })).toBe(80);
+    expect(getEffectiveRolePriority({ name: 'vendedor', priority: 20 })).toBe(20);
+
+    // Superadmin can manage admin & custom roles
+    expect(() =>
+      assertCallerContextCanManageRole(
+        { roles: ['superadmin'], maxPriority: 100 },
+        { id: 2, name: 'admin', is_system: true, priority: 80 },
+      ),
+    ).not.toThrow();
+
+    // Admin cannot manage system roles (contador/admin)
+    expect(() =>
+      assertCallerContextCanManageRole(
+        { roles: ['admin'], maxPriority: 80 },
+        { id: 3, name: 'contador', is_system: true, priority: 50 },
+      ),
+    ).toThrow();
+
+    // Admin can manage custom role with lower priority
+    expect(() =>
+      assertCallerContextCanManageRole(
+        { roles: ['admin'], maxPriority: 80 },
+        { id: 4, name: 'vendedor', is_system: false, priority: 10 },
+      ),
+    ).not.toThrow();
+
+    // Equal priority is blocked (prevents lateral privilege escalation)
+    expect(() =>
+      assertCallerContextCanManageRole(
+        { roles: ['supervisor'], maxPriority: 30 },
+        { id: 5, name: 'bodeguero', is_system: false, priority: 30 },
+      ),
+    ).toThrow();
+  });
+
+  it('escapes untrusted inputs in sendChangeEmailConfirmationEmail and produces plain-text fallback', async () => {
+    const captured: Array<{ to: string; subject: string; html: string; text?: string }> = [];
+    const sendSpy = spyOn(emailService, 'sendEmail').mockImplementation(
+      async (to: string, subject: string, html: string, text?: string) => {
+        captured.push({ to, subject, html, text });
+        return { id: 'mock-change-email' };
+      },
+    );
+
+    try {
+      await emailService.sendChangeEmailConfirmationEmail('current@empresa.ec', {
+        newEmail: `new<script>alert(1)</script>@empresa.ec`,
+        confirmationUrl: `https://acme.zelys.app/verify-email?token=abc" onclick="evil()`,
+        userName: `<img src=x onerror=alert(2)>`,
+      });
+
+      expect(captured).toHaveLength(1);
+      expect(captured[0].html).not.toContain('<script>');
+      expect(captured[0].html).not.toContain('<img src=x');
+      expect(captured[0].html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+      expect(captured[0].html).toContain('&quot; onclick=&quot;evil()');
+      expect(captured[0].text).toContain('https://acme.zelys.app/verify-email?token=abc');
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+});

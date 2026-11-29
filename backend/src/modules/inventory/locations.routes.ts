@@ -1,7 +1,6 @@
 import { Elysia } from 'elysia';
 import { tenantGuard } from '../../plugins/tenant-guard';
 import { rbac } from '../../plugins/rbac';
-import { getIpAndUserAgent } from '../../plugins/ip';
 import { locationsService } from './locations.service';
 import {
     LocationBodySchema,
@@ -14,7 +13,7 @@ import {
 } from '@app/schema/backend';
 import type { LocationBodyType, LocationUpdateType } from '@app/schema/dto';
 
-export const locationsRoutes = new Elysia({ prefix: '/locations' })
+export const locationsRoutes = new Elysia({ prefix: '/locations', tags: ['Inventory'] })
     .use(tenantGuard)
     .use(rbac)
     .get(
@@ -32,12 +31,11 @@ export const locationsRoutes = new Elysia({ prefix: '/locations' })
     // Bulk deactivate — before /:id to avoid route conflicts
     .delete(
         '/bulk',
-        async ({ body, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ body, headers, currentUserId, currentCompanyId, clientIp }) => {
             return locationsService.bulkDeactivate(
                 body.ids,
                 currentCompanyId,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -48,12 +46,11 @@ export const locationsRoutes = new Elysia({ prefix: '/locations' })
     // Bulk restore
     .patch(
         '/bulk/restore',
-        async ({ body, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ body, headers, currentUserId, currentCompanyId, clientIp }) => {
             return locationsService.bulkRestore(
                 body.ids,
                 currentCompanyId,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -137,13 +134,12 @@ export const locationsRoutes = new Elysia({ prefix: '/locations' })
     // Soft delete (deactivate)
     .patch(
         '/:id/deactivate',
-        async ({ params, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ params, headers, currentUserId, currentCompanyId, clientIp }) => {
             await locationsService.deactivate(
                 params.id,
                 currentCompanyId,
                 headers['x-client-id'],
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
             return { success: true };
         },
@@ -156,13 +152,12 @@ export const locationsRoutes = new Elysia({ prefix: '/locations' })
     // Restore
     .patch(
         '/:id/restore',
-        async ({ params, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ params, headers, currentUserId, currentCompanyId, clientIp }) => {
             return locationsService.restore(
                 params.id,
                 currentCompanyId,
                 headers['x-client-id'],
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {

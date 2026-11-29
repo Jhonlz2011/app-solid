@@ -53,17 +53,12 @@ export const env = {
   BETTER_AUTH_URL: process.env.BETTER_AUTH_URL || `http://localhost:${process.env.PORT || 3000}`,
   REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
   GEONAMES_USERNAME: process.env.GEONAMES_USERNAME || '',
-  // Cloudflare R2
+  // Cloudflare R2 (Public bucket)
   R2_ENDPOINT_PUBLIC: process.env.R2_ENDPOINT_PUBLIC || '',
   R2_ACCESS_KEY_ID_PUBLIC: process.env.R2_ACCESS_KEY_ID_PUBLIC || '',
   R2_SECRET_ACCESS_KEY_PUBLIC: process.env.R2_SECRET_ACCESS_KEY_PUBLIC || '',
   R2_BUCKET_NAME_PUBLIC: process.env.R2_BUCKET_NAME_PUBLIC || 'zelys-erp-public',
   NEXT_PUBLIC_CDN_URL: process.env.NEXT_PUBLIC_CDN_URL || 'https://cdn.zelys.app',
-
-  R2_ACCESS_KEY_ID_PRIVATE: process.env.R2_ACCESS_KEY_ID_PRIVATE || '',
-  R2_SECRET_ACCESS_KEY_PRIVATE: process.env.R2_SECRET_ACCESS_KEY_PRIVATE || '',
-  R2_BUCKET_NAME_PRIVATE: process.env.R2_BUCKET_NAME_PRIVATE || 'zelys-erp-private',
-  R2_ENDPOINT_PRIVATE: process.env.R2_ENDPOINT_PRIVATE || '',
   // Resend (Email Service)
   RESEND_API_KEY: process.env.RESEND_API_KEY || '',
   RESEND_WEBHOOK_SECRET: process.env.RESEND_WEBHOOK_SECRET || '',

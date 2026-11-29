@@ -1,7 +1,6 @@
 import { Elysia, t } from 'elysia';
 import { cors } from '@elysiajs/cors';
-import { swagger } from '@elysiajs/swagger';
-import { staticPlugin } from '@elysiajs/static';
+import { openapi } from '@elysiajs/openapi';
 
 // Routes
 import { auth, isAllowedOriginUrl } from './config/better-auth';
@@ -15,25 +14,24 @@ import {
   entityRoutes,
 } from './modules/entities';
 import { brandRoutes, uomRoutes, categoryRoutes, attributeRoutes } from './modules/catalog';
-import { modulesRoutes } from './modules/settings';
+import { modulesRoutes, companyRoutes, vehiclesRoutes, warehousesRoutes } from './modules/settings';
 import { sriRoutes, geonamesRoutes, taxonomyRoutes } from './modules/references';
 import { rbacRoutes } from './modules/rbac';
 import { locationsRoutes, toolLoansRoutes } from './modules/inventory';
-import { companyRoutes, vehiclesRoutes, warehousesRoutes } from './modules/settings';
 import { webhooksRoutes } from './modules/webhooks';
 import { saasRoutes } from './modules/saas';
 
 // Plugins
 import { rateLimit } from './plugins/rate-limit';
-import { ssePlugin } from './core/sse';
-import { rbac } from './plugins/rbac';
+import { ssePlugin, initSSERedisAdapter } from './core/sse';
 import { errorHandlerPlugin } from './plugins/error-handler';
 
-// Services & Config
+// Services, Config & Lifecycle
 import { env } from './config/env';
-import { initSSERedisAdapter } from './core/sse';
 import { serveSpa } from './core/spa';
-import { startAuditWorker } from './modules/audit';
+import { startAuditWorker, stopAuditWorker } from './modules/audit';
+import { disconnectRedis } from './core/cache/redis';
+import { closeDatabaseConnections } from './core/db';
 
 // ============================================================================
 // 1. CORS — Delegates to shared isAllowedOriginUrl() from better-auth config
@@ -46,10 +44,10 @@ const corsOriginValidator = (request: Request): boolean => {
 };
 
 // ============================================================================
-// 2. API APP (Sub-aplicación con todas las rutas del dominio)
+// 2. API APP (Sub-aplicación con todas las rutas del dominio, AOT habilitado)
 // ============================================================================
 
-const baseApiApp = new Elysia({ prefix: '/api', aot: false })
+export const apiApp = new Elysia({ prefix: '/api' })
   .use(cors({
     origin: corsOriginValidator,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -58,15 +56,9 @@ const baseApiApp = new Elysia({ prefix: '/api', aot: false })
     preflight: true,
     maxAge: 86400,
   }))
-  .model({
-    error: t.Object({
-      message: t.String(),
-      details: t.Optional(t.String()),
-    }),
-  });
-
-if (env.NODE_ENV !== 'production') {
-  baseApiApp.use(swagger({
+  .use(openapi({
+    enabled: env.NODE_ENV !== 'production',
+    path: '/openapi',
     documentation: {
       info: {
         title: 'Zelys ERP API',
@@ -75,27 +67,34 @@ if (env.NODE_ENV !== 'production') {
       },
       tags: [
         { name: 'Auth', description: 'Autenticación y autorización' },
+        { name: 'Tenants', description: 'Registro, onboarding y handoff multi-tenant' },
+        { name: 'Profile', description: 'Perfil personal, sesiones y seguridad MFA' },
+        { name: 'RBAC', description: 'Roles, permisos y gestión de usuarios' },
+        { name: 'SaaS', description: 'Planes, suscripciones y entitlements' },
         { name: 'Clients', description: 'Clientes' },
         { name: 'Suppliers', description: 'Proveedores' },
         { name: 'Employees', description: 'Empleados y transportistas' },
+        { name: 'Entities', description: 'Entidades, departamentos y cargos' },
         { name: 'Products', description: 'Catálogo de productos' },
         { name: 'Categories', description: 'Categorías de productos' },
         { name: 'Catalogs', description: 'Catálogos del sistema (UOM, Marcas, Atributos)' },
-        { name: 'Inventory', description: 'Stock y movimientos' },
-        { name: 'Work Orders', description: 'Órdenes de fabricación' },
-        { name: 'Invoices', description: 'Facturación y pagos' },
-        { name: 'Documents', description: 'Documentos electrónicos (SRI)' },
-        { name: 'Materials', description: 'Solicitudes de materiales' },
-        { name: 'BOM', description: 'Lista de materiales' },
+        { name: 'Inventory', description: 'Ubicaciones, stock y custodia de herramientas' },
+        { name: 'Settings', description: 'Configuración de empresa, menús, bodegas y vehículos' },
+        { name: 'References', description: 'Catálogos de referencia (SRI, GeoNames, Taxonomía)' },
+        { name: 'Webhooks', description: 'Recepción de webhooks externos' },
+        { name: 'SSE', description: 'Eventos en tiempo real (Server-Sent Events)' },
       ],
     },
-  }));
-}
-
-export const apiApp = baseApiApp
+  }))
+  .model({
+    error: t.Object({
+      message: t.String(),
+      details: t.Optional(t.String()),
+    }),
+  })
   .use(errorHandlerPlugin)
   .get('/health', () => ({ status: 'ok', ts: Date.now() }))
-  // Rate limiting applied before auth/tenant/profile/domain routes
+  // Rate limiting applied via `as: 'scoped'` to all domain sub-routers
   // (/api/auth/* uses Better Auth's own secondaryStorage rate limiter)
   .use(rateLimit({
     max: env.NODE_ENV === 'production' ? 100 : 1000,
@@ -104,7 +103,7 @@ export const apiApp = baseApiApp
     skipIf: (request: Request) => {
       const pathname = new URL(request.url).pathname;
       return (
-        pathname.startsWith('/api/swagger') ||
+        pathname.startsWith('/api/openapi') ||
         pathname === '/api/health' ||
         pathname.startsWith('/api/sse') ||
         pathname.startsWith('/api/webhooks') ||
@@ -112,18 +111,12 @@ export const apiApp = baseApiApp
       );
     },
   }))
-  .get('/auth/*', ({ request }) => auth.handler(request))
-  .post('/auth/*', ({ request }) => auth.handler(request))
-  .put('/auth/*', ({ request }) => auth.handler(request))
-  .patch('/auth/*', ({ request }) => auth.handler(request))
-  .delete('/auth/*', ({ request }) => auth.handler(request))
-  .get('/auth', ({ request }) => auth.handler(request))
-  .post('/auth', ({ request }) => auth.handler(request))
+  .all('/auth/*', ({ request }) => auth.handler(request))
+  .all('/auth', ({ request }) => auth.handler(request))
   // Domain routes
   .use(tenantRoutes)
   .use(profileRoutes)
   .use(webhooksRoutes)
-  .use(rbac)
   .use(ssePlugin)
   .use(clientRoutes)
   .use(supplierRoutes)
@@ -144,11 +137,10 @@ export const apiApp = baseApiApp
   .use(companyRoutes)
   .use(vehiclesRoutes)
   .use(warehousesRoutes)
-  .use(saasRoutes)
-  .use(staticPlugin({ assets: 'public', prefix: '/' }));
+  .use(saasRoutes);
 
 // ============================================================================
-// 4. ROOT SERVER (Monta /api y sirve la SPA)
+// 3. ROOT SERVER (Monta /api y sirve la SPA)
 // ============================================================================
 
 const app = new Elysia()
@@ -156,28 +148,47 @@ const app = new Elysia()
   .use(apiApp)
   .get('*', serveSpa);
 
-app.listen({ port: env.PORT, hostname: '0.0.0.0' });
+if (import.meta.main) {
+  app.listen({ port: env.PORT, hostname: '0.0.0.0' });
 
-// Background workers
-startAuditWorker();
+  // Background workers
+  startAuditWorker();
 
-(async () => {
-  try {
-    await initSSERedisAdapter();
-    console.log('✅ Redis Pub/Sub initialized');
-  } catch {
-    console.warn('⚠️ Redis Pub/Sub unavailable. SSE broadcasting limited to this node.');
-  }
-})();
+  (async () => {
+    try {
+      await initSSERedisAdapter();
+      console.log('✅ Redis Pub/Sub initialized');
+    } catch {
+      console.warn('⚠️ Redis Pub/Sub unavailable. SSE broadcasting limited to this node.');
+    }
+  })();
 
-const serverAddress = `http://${app.server?.hostname}:${app.server?.port}`;
-console.log(`
+  const serverAddress = `http://${app.server?.hostname}:${app.server?.port}`;
+  console.log(`
 🚀 Zelys ERP Backend
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 📍 API: ${serverAddress}/api
-📚 Docs: ${serverAddress}/api/swagger
+📚 Docs: ${serverAddress}/api/openapi
 🔌 SSE: ${serverAddress}/api/sse
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 `);
+
+  let shuttingDown = false;
+  async function shutdown(signal: string) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n⏳ Recibido ${signal}, cerrando servidor ordenadamente...`);
+    stopAuditWorker();
+    await Promise.allSettled([
+      app.stop(),
+      disconnectRedis(),
+      closeDatabaseConnections(),
+    ]);
+    process.exit(0);
+  }
+
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
 
 export type App = typeof apiApp;

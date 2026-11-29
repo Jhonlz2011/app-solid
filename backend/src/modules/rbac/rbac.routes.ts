@@ -58,7 +58,7 @@ import {
     BulkStringIdsBodySchema,
 } from '@app/schema/backend';
 
-export const rbacRoutes = new Elysia({ prefix: '/rbac' })
+export const rbacRoutes = new Elysia({ prefix: '/rbac', tags: ['RBAC'] })
     .use(tenantGuard)
     .use(mfaStepUp)
     .use(rbac)

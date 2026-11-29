@@ -11,7 +11,7 @@ import {
 } from '@app/schema/backend';
 import type { UomBodyType, UomUpdateType } from '@app/schema/dto';
 
-export const uomRoutes = new Elysia({ prefix: '/uom' })
+export const uomRoutes = new Elysia({ prefix: '/uom', tags: ['Catalogs'] })
     .use(tenantGuard)
     .use(rbac)
 

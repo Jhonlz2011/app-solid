@@ -35,11 +35,13 @@ interface PostgresDatabaseError {
   code?: string;
   detail?: string;
   constraint?: string;
+  constraint_name?: string;
   column?: string;
+  column_name?: string;
 }
 
-export const errorHandlerPlugin = new Elysia()
-  .onError(({ code, error, set }) => {
+export const errorHandlerPlugin = new Elysia({ name: 'error-handler' })
+  .onError({ as: 'global' }, ({ code, error, set }) => {
     // 1. Domain errors (DomainError & AuthError if it extends DomainError)
     if (error instanceof DomainError) {
       set.status = error.status;
@@ -50,25 +52,13 @@ export const errorHandlerPlugin = new Elysia()
       };
     }
 
-    // 2. Better-Auth APIError / HTTP status errors
-    const anyErr = error as unknown as AuthApiError;
-    if (anyErr?.name === 'APIError' || (typeof anyErr?.status === 'number' && anyErr.status >= 400 && anyErr.status < 500)) {
-      set.status = anyErr.status;
-      const errCode = anyErr.code || anyErr.body?.code || 'AUTH_ERROR';
-      const rawMsg = anyErr.body?.message || anyErr.message || 'Error de autenticación';
-      return {
-        code: errCode,
-        message: translateError(errCode, rawMsg),
-      };
-    }
-
-    // 3. Route not found
+    // 2. Route not found (must run before generic error.status 4xx check since Elysia NotFoundError has status=404)
     if (code === 'NOT_FOUND') {
       set.status = 404;
       return { code: 'NOT_FOUND', message: 'Ruta no encontrada' };
     }
 
-    // 4. Elysia TypeBox validation errors
+    // 3. Elysia TypeBox validation errors (must run before generic error.status 4xx check since ValidationError has status=422)
     if (code === 'VALIDATION') {
       set.status = 400;
       const fieldErrors: { field: string; message: string }[] = [];
@@ -96,10 +86,24 @@ export const errorHandlerPlugin = new Elysia()
       };
     }
 
-    // 5. PostgreSQL / Drizzle DB errors (Bubble up)
-    const pgError = error as unknown as PostgresDatabaseError;
+    // 4. Better-Auth APIError / HTTP status errors
+    const anyErr = error as unknown as AuthApiError;
+    if (anyErr?.name === 'APIError' || (typeof anyErr?.status === 'number' && anyErr.status >= 400 && anyErr.status < 500)) {
+      set.status = anyErr.status;
+      const errCode = anyErr.code || anyErr.body?.code || 'AUTH_ERROR';
+      const rawMsg = anyErr.body?.message || anyErr.message || 'Error de autenticación';
+      return {
+        code: errCode,
+        message: translateError(errCode, rawMsg),
+      };
+    }
+
+    // 5. PostgreSQL / Drizzle DB errors (Bubble up — supports both direct and cause-wrapped errors)
+    const rawErr = error as { cause?: unknown };
+    const pgError = ((rawErr?.cause && typeof rawErr.cause === 'object' && 'code' in rawErr.cause)
+      ? rawErr.cause
+      : error) as unknown as PostgresDatabaseError;
     if (pgError?.code === '23505') {
-      // Unique constraint violation
       set.status = 409;
       const field = extractConstraintField(pgError.detail);
       return {
@@ -109,7 +113,6 @@ export const errorHandlerPlugin = new Elysia()
       };
     }
     if (pgError?.code === '23503') {
-      // Foreign key violation
       set.status = 409;
       return {
         code: 'CONFLICT',
@@ -117,9 +120,8 @@ export const errorHandlerPlugin = new Elysia()
       };
     }
     if (pgError?.code === '23502') {
-      // Not-null violation
       set.status = 400;
-      const column = pgError.column || 'unknown';
+      const column = pgError.column_name || pgError.column || 'unknown';
       return {
         code: 'VALIDATION_ERROR',
         message: `El campo '${column}' es obligatorio`,
@@ -134,4 +136,3 @@ export const errorHandlerPlugin = new Elysia()
       message: 'Ocurrió un error inesperado en el servidor. Por favor, intenta de nuevo.',
     };
   });
-

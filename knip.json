@@ -19,11 +19,7 @@
     },
     "backend": {
       "entry": [
-        "src/server.ts",
-        "src/migrate.ts",
-        "src/seeds/seed.ts",
-        "src/scripts/**/*.ts",
-        "drizzle.config.ts"
+        "src/scripts/**/*.ts"
       ],
       "project": ["src/**/*.ts"]
     },

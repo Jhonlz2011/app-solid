@@ -222,21 +222,46 @@ export async function getTenantEntitlements(companyId: number): Promise<TenantEn
         subscription?.grace_period_ends_at,
     );
 
-    // 2. Obtener los datos del plan base
-    const [plan] = await adminDb
-        .select()
-        .from(saasPlans)
-        .where(eq(saasPlans.id, planId))
-        .limit(1);
+    // 2-5. Cargar plan, matriz de features, add-ons activos y packs prepago en PARALELO (4x menos latencia en cache miss)
+    const [[plan], planFeaturesRows, tenantAddonsRows, docPacks] = await Promise.all([
+        adminDb
+            .select()
+            .from(saasPlans)
+            .where(eq(saasPlans.id, planId))
+            .limit(1),
+        adminDb
+            .select()
+            .from(saasPlanFeatures)
+            .where(eq(saasPlanFeatures.plan_id, planId)),
+        adminDb
+            .select({
+                quantity: saasTenantAddons.quantity,
+                addonType: saasAddons.addon_type,
+                addonQuantity: saasAddons.quantity,
+            })
+            .from(saasTenantAddons)
+            .innerJoin(saasAddons, eq(saasTenantAddons.addon_id, saasAddons.id))
+            .where(
+                and(
+                    eq(saasTenantAddons.company_id, companyId),
+                    eq(saasTenantAddons.status, 'ACTIVE')
+                )
+            ),
+        adminDb
+            .select({
+                remaining: saasTenantDocumentPacks.remaining_credits,
+            })
+            .from(saasTenantDocumentPacks)
+            .where(
+                and(
+                    eq(saasTenantDocumentPacks.company_id, companyId),
+                    eq(saasTenantDocumentPacks.status, 'ACTIVE')
+                )
+            ),
+    ]);
 
     const planName = plan?.name || (planId === 'free' ? 'Plan Freemium' : planId);
     const planInterval = (plan?.interval as TenantEntitlements['planInterval']) || 'MONTHLY';
-
-    // 3. Obtener features asignadas al plan en la matriz saas_plan_features
-    const planFeaturesRows = await adminDb
-        .select()
-        .from(saasPlanFeatures)
-        .where(eq(saasPlanFeatures.plan_id, planId));
 
     const features: Record<string, boolean | number> = {};
 
@@ -281,22 +306,6 @@ export async function getTenantEntitlements(companyId: number): Promise<TenantEn
         }
     }
 
-    // 4. Sumar Add-ons activos contratados por el tenant
-    const tenantAddonsRows = await adminDb
-        .select({
-            quantity: saasTenantAddons.quantity,
-            addonType: saasAddons.addon_type,
-            addonQuantity: saasAddons.quantity,
-        })
-        .from(saasTenantAddons)
-        .innerJoin(saasAddons, eq(saasTenantAddons.addon_id, saasAddons.id))
-        .where(
-            and(
-                eq(saasTenantAddons.company_id, companyId),
-                eq(saasTenantAddons.status, 'ACTIVE')
-            )
-        );
-
     let extraUsers = 0;
     let extraStorageGb = 0;
     let extraPosRegisters = 0;
@@ -311,19 +320,6 @@ export async function getTenantEntitlements(companyId: number): Promise<TenantEn
             extraPosRegisters += totalUnits;
         }
     }
-
-    // 5. Sumar paquetes prepago de comprobantes SRI activos con saldo
-    const docPacks = await adminDb
-        .select({
-            remaining: saasTenantDocumentPacks.remaining_credits,
-        })
-        .from(saasTenantDocumentPacks)
-        .where(
-            and(
-                eq(saasTenantDocumentPacks.company_id, companyId),
-                eq(saasTenantDocumentPacks.status, 'ACTIVE')
-            )
-        );
 
     const prepagoCredits = docPacks.reduce((acc, p) => acc + (p.remaining || 0), 0);
 

@@ -1,7 +1,6 @@
 import { Elysia } from 'elysia';
 import { tenantGuard } from '../../plugins/tenant-guard';
 import { rbac } from '../../plugins/rbac';
-import { getIpAndUserAgent } from '../../plugins/ip';
 import { warehousesService } from './warehouses.service';
 import {
     WarehouseBodySchema,
@@ -9,7 +8,7 @@ import {
     IdParamSchema,
 } from '@app/schema/backend';
 
-export const warehousesRoutes = new Elysia({ prefix: '/settings/warehouses' })
+export const warehousesRoutes = new Elysia({ prefix: '/settings/warehouses', tags: ['Settings'] })
     .use(tenantGuard)
     .use(rbac)
     .get(
@@ -43,12 +42,11 @@ export const warehousesRoutes = new Elysia({ prefix: '/settings/warehouses' })
     )
     .post(
         '/',
-        async ({ currentCompanyId, body, set, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, body, set, headers, currentUserId, clientIp }) => {
             const warehouse = await warehousesService.create(
                 currentCompanyId,
                 body,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
             set.status = 201;
             return warehouse;
@@ -60,13 +58,12 @@ export const warehousesRoutes = new Elysia({ prefix: '/settings/warehouses' })
     )
     .put(
         '/:id',
-        async ({ currentCompanyId, params, body, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, params, body, headers, currentUserId, clientIp }) => {
             return warehousesService.update(
                 currentCompanyId,
                 Number(params.id),
                 body,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -77,12 +74,11 @@ export const warehousesRoutes = new Elysia({ prefix: '/settings/warehouses' })
     )
     .patch(
         '/:id/deactivate',
-        async ({ currentCompanyId, params, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, params, headers, currentUserId, clientIp }) => {
             await warehousesService.deactivate(
                 currentCompanyId,
                 Number(params.id),
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
             return { success: true };
         },
@@ -93,12 +89,11 @@ export const warehousesRoutes = new Elysia({ prefix: '/settings/warehouses' })
     )
     .patch(
         '/:id/restore',
-        async ({ currentCompanyId, params, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, params, headers, currentUserId, clientIp }) => {
             return warehousesService.restore(
                 currentCompanyId,
                 Number(params.id),
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -108,12 +103,11 @@ export const warehousesRoutes = new Elysia({ prefix: '/settings/warehouses' })
     )
     .delete(
         '/:id',
-        async ({ currentCompanyId, params, set, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, params, set, headers, currentUserId, clientIp }) => {
             await warehousesService.delete(
                 currentCompanyId,
                 Number(params.id),
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
             set.status = 200;
             return { success: true };

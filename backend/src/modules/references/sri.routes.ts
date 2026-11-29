@@ -7,7 +7,7 @@ import {
     SriNameQuerySchema,
 } from '@app/schema/backend';
 
-export const sriRoutes = new Elysia({ prefix: '/sri' })
+export const sriRoutes = new Elysia({ prefix: '/sri', tags: ['References'] })
     .use(authGuard)
     .get(
         '/by-ruc',

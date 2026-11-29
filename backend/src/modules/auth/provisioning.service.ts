@@ -199,8 +199,8 @@ export async function seedCompanyMenus(tx: Tx, companyId: number | null = null) 
         });
     }
 
-    cacheService.invalidate(`menus:${companyId ?? 'global'}`);
-    if (companyId) cacheService.invalidate(`aliases:${companyId}`);
+    await cacheService.invalidate(`menus:${companyId ?? 'global'}`);
+    if (companyId) await cacheService.invalidate(`aliases:${companyId}`);
 }
 
 /**

@@ -18,7 +18,7 @@ import {
     IdParamSchema,
     SuccessResponseSchema,
 } from '@app/schema/backend';
-export const attributeRoutes = new Elysia({ prefix: '/attributes' })
+export const attributeRoutes = new Elysia({ prefix: '/attributes', tags: ['Catalogs'] })
     .use(tenantGuard)
     .use(rbac)
     // List all attributes for the current tenant

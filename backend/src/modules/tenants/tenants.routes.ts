@@ -1,6 +1,6 @@
 import { Elysia, t } from 'elysia';
 import { register, onboardTenant } from '../auth/auth.service';
-import { acceptUserInvitation } from '../rbac/rbac.users.service';
+import { acceptUserInvitation } from '../rbac/rbac.invitations.service';
 import {
   TenantRegisterBodySchema,
   TenantOnboardBodySchema,
@@ -13,27 +13,23 @@ import {
   TenantHandoffConsumeQuerySchema,
   TenantHandoffConsumeResponseSchema,
 } from '@app/schema/backend';
-import { registerRateLimit, checkRateLimit } from '../../plugins/rate-limit';
-import { ipPlugin, getIpAndUserAgent } from '../../plugins/ip';
+import { registerRateLimit, checkRateLimit, sensitiveCheckRateLimit } from '../../plugins/rate-limit';
+import { requireMfaStepUp } from '../../plugins/mfa-step-up';
+import { ipPlugin } from '../../plugins/ip';
 import { adminDb } from '../../core/db';
-import { companies, user, member, sessions } from '@app/schema/tables';
+import { companies, user, sessions } from '@app/schema/tables';
 import { eq, and } from '@app/schema';
 import { resolveSlugFromHost, normalizeTenantSlug, buildTenantUrl } from '@app/schema/utils';
 import { getTenantBySlug } from '../../core/spa';
 import { auth } from '../../config/better-auth';
 import { UnauthorizedError, DomainError } from '../../core/errors';
 import { env } from '../../config/env';
-import { redis } from '../../core/cache/redis';
+import { redis, getDel, setNxEx } from '../../core/cache/redis';
+import { getCachedMembership, getCachedUserSecurityFlags } from '../../core/cache/auth-cache';
 import { verifyTurnstileToken } from '../../core/security';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 
 const HANDOFF_TTL_SECONDS = 60;
-const CONSUME_HANDOFF_SCRIPT = `
-local value = redis.call('GET', KEYS[1])
-if not value then return false end
-redis.call('DEL', KEYS[1])
-return value
-`;
 
 type HandoffPayload = {
   userId: string;
@@ -70,7 +66,58 @@ function handoffRedisKey(ticket: string): string {
   return `auth:tenant-handoff:${createHash('sha256').update(ticket).digest('hex')}`;
 }
 
-export const tenantRoutes = new Elysia({ prefix: '/tenants' })
+function getExpectedOriginHostname(request: Request): string | undefined {
+  try {
+    const origin = request.headers.get('origin');
+    return origin ? new URL(origin).hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Shared verified session guard for authenticated tenant endpoints (handoff & create-company). */
+async function requireVerifiedSession(request: Request, errorMessage: string) {
+  const sessionData = await auth.api.getSession({ headers: request.headers });
+  if (!sessionData?.user || !sessionData?.session) {
+    throw new UnauthorizedError(errorMessage);
+  }
+
+  const rawUser = sessionData.user as typeof sessionData.user & {
+    isActive?: boolean | null;
+    is_active?: boolean | null;
+    mustChangePassword?: boolean | null;
+    must_change_password?: boolean | null;
+    twoFactorEnabled?: boolean | null;
+  };
+  const flags = await getCachedUserSecurityFlags(sessionData.user.id);
+  const isActive = flags ? flags.isActive : (rawUser.isActive !== false && rawUser.is_active !== false);
+  const emailVerified = flags ? flags.emailVerified : Boolean(sessionData.user.emailVerified);
+  const mustChangePassword = flags
+    ? flags.mustChangePassword
+    : Boolean(rawUser.mustChangePassword || rawUser.must_change_password);
+  const twoFactorEnabled = flags
+    ? flags.twoFactorEnabled
+    : Boolean(rawUser.twoFactorEnabled);
+
+  if (!isActive || !emailVerified) {
+    throw new UnauthorizedError(errorMessage);
+  }
+  if (mustChangePassword) {
+    throw new DomainError(
+      'Debes actualizar tu contraseña temporal antes de continuar.',
+      403,
+      { code: 'PASSWORD_CHANGE_REQUIRED' },
+    );
+  }
+
+  return {
+    user: sessionData.user,
+    session: sessionData.session,
+    twoFactorEnabled,
+  };
+}
+
+export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] })
   .use(ipPlugin)
 
   // =========================================================================
@@ -78,22 +125,12 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   // =========================================================================
   .post(
     '/accept-invitation',
-    async ({ body, request, set }) => {
-      const { ipAddress } = getIpAndUserAgent(request);
-      const expectedHostname = (() => {
-        try {
-          const origin = request.headers.get('origin');
-          return origin ? new URL(origin).hostname : undefined;
-        } catch {
-          return undefined;
-        }
-      })();
-
+    async ({ body, request, set, ipAddress }) => {
       await verifyTurnstileToken(body.turnstileToken, {
         action: 'accept_invitation',
         ipAddress: ipAddress ?? undefined,
         requestId: request.headers.get('x-request-id') ?? undefined,
-        expectedHostname,
+        expectedHostname: getExpectedOriginHostname(request),
       });
 
       const result = await acceptUserInvitation({
@@ -107,7 +144,7 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
     {
       body: RbacAcceptInvitationBodySchema,
       response: { 200: RbacAcceptInvitationResponseSchema },
-      beforeHandle: registerRateLimit as any,
+      beforeHandle: registerRateLimit,
     }
   )
 
@@ -117,47 +154,34 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   .post(
     '/handoff/request',
     async ({ body, request }) => {
-      const sessionData = await auth.api.getSession({ headers: request.headers });
-      const sessionUser = sessionData?.user as (typeof sessionData extends null ? never : { isActive?: boolean; is_active?: boolean; emailVerified?: boolean });
-      if (!sessionData?.user || sessionUser?.isActive === false || sessionUser?.is_active === false || sessionUser?.emailVerified !== true) {
-        throw new UnauthorizedError('La sesión no está habilitada para cambiar de empresa');
-      }
+      const { user: sessionUser } = await requireVerifiedSession(
+        request,
+        'La sesión no está habilitada para cambiar de empresa',
+      );
 
       const destinationSlug = normalizeTenantSlug(body.destinationSlug);
       if (!destinationSlug) throw new DomainError('Destino de tenant inválido', 400);
 
-      const [company] = await adminDb
-        .select({ id: companies.id, organizationId: companies.organization_id, slug: companies.slug })
-        .from(companies)
-        .where(and(
-          eq(companies.organization_id, body.organizationId),
-          eq(companies.slug, destinationSlug),
-          eq(companies.is_active, true),
-        ))
-        .limit(1);
-      if (!company?.organizationId) throw new DomainError('La empresa solicitada no existe o está inactiva', 404);
+      const company = await getTenantBySlug(destinationSlug);
+      if (!company?.isActive || !company.organizationId || company.organizationId !== body.organizationId) {
+        throw new DomainError('La empresa solicitada no existe o está inactiva', 404);
+      }
 
-      const [membership] = await adminDb
-        .select({ id: member.id })
-        .from(member)
-        .where(and(
-          eq(member.organizationId, company.organizationId),
-          eq(member.userId, sessionData.user.id),
-          eq(member.status, 'ACTIVE'),
-        ))
-        .limit(1);
-      if (!membership) throw new DomainError('No perteneces a esta empresa', 403);
+      const membership = await getCachedMembership(company.organizationId, sessionUser.id);
+      if (!membership || membership.status !== 'ACTIVE') {
+        throw new DomainError('No perteneces a esta empresa', 403);
+      }
 
       const payload: HandoffPayload = {
-        userId: sessionData.user.id,
+        userId: sessionUser.id,
         organizationId: company.organizationId,
         destinationSlug,
         nonce: randomUUID(),
         expiresAt: Date.now() + HANDOFF_TTL_SECONDS * 1000,
       };
       const ticket = signHandoff(payload);
-      const stored = await redis.set(handoffRedisKey(ticket), JSON.stringify(payload), 'EX', HANDOFF_TTL_SECONDS, 'NX');
-      if (stored !== 'OK') throw new DomainError('No se pudo crear el handoff de tenant', 503);
+      const stored = await setNxEx(handoffRedisKey(ticket), JSON.stringify(payload), HANDOFF_TTL_SECONDS);
+      if (!stored) throw new DomainError('No se pudo crear el handoff de tenant', 503);
 
       return {
         ticket,
@@ -177,48 +201,31 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   .get(
     '/handoff/consume',
     async ({ query, request }) => {
-      const sessionData = await auth.api.getSession({ headers: request.headers });
-      const sessionUser = sessionData?.user as ({ isActive?: boolean; is_active?: boolean; emailVerified?: boolean } | undefined);
-      if (!sessionData?.user || sessionUser?.isActive === false || sessionUser?.is_active === false || sessionUser?.emailVerified !== true) {
-        throw new UnauthorizedError('La sesión no está habilitada para cambiar de empresa');
-      }
+      const { user: sessionUser, session: currentSession } = await requireVerifiedSession(
+        request,
+        'La sesión no está habilitada para cambiar de empresa',
+      );
 
       const signedPayload = verifyHandoff(query.ticket);
-      if (!signedPayload || signedPayload.userId !== sessionData.user.id) {
+      if (!signedPayload || signedPayload.userId !== sessionUser.id) {
         throw new DomainError('El handoff es inválido o expiró', 401);
       }
 
       const key = handoffRedisKey(query.ticket);
-      // GET + DEL is not safe under concurrent requests. Consume atomically
-      // so the one-use guarantee survives races across API instances.
-      const storedRaw = await redis.eval(CONSUME_HANDOFF_SCRIPT, 1, key) as string | null | false;
+      // Native atomic GETDEL guarantees one-use across concurrent API instances.
+      const storedRaw = await getDel(key);
       if (!storedRaw) throw new DomainError('El handoff ya fue utilizado o expiró', 401);
 
-      const storedPayload = JSON.parse(String(storedRaw)) as HandoffPayload;
+      const storedPayload = JSON.parse(storedRaw) as HandoffPayload;
       if (storedPayload.nonce !== signedPayload.nonce || storedPayload.organizationId !== signedPayload.organizationId) {
         throw new DomainError('El handoff es inválido', 401);
       }
 
-      const [company] = await adminDb
-        .select({ id: companies.id, slug: companies.slug, organizationId: companies.organization_id })
-        .from(companies)
-        .where(and(
-          eq(companies.organization_id, signedPayload.organizationId),
-          eq(companies.is_active, true),
-        ))
-        .limit(1);
-      const [membership] = company?.organizationId
-        ? await adminDb
-          .select({ id: member.id })
-          .from(member)
-          .where(and(
-            eq(member.organizationId, company.organizationId),
-            eq(member.userId, sessionData.user.id),
-            eq(member.status, 'ACTIVE'),
-          ))
-          .limit(1)
-        : [];
-      if (!company?.organizationId || company.slug !== signedPayload.destinationSlug || !membership) {
+      const company = await getTenantBySlug(signedPayload.destinationSlug);
+      const membership = company?.isActive && company.organizationId === signedPayload.organizationId
+        ? await getCachedMembership(company.organizationId, sessionUser.id)
+        : null;
+      if (!company?.organizationId || !membership || membership.status !== 'ACTIVE') {
         throw new DomainError('La membresía del tenant no está activa', 403);
       }
 
@@ -240,11 +247,11 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
           .update(sessions)
           .set({ activeOrganizationId: company.organizationId })
           .where(and(
-            eq(sessions.id, sessionData.session.id),
-            eq(sessions.userId, sessionData.user.id),
+            eq(sessions.id, currentSession.id),
+            eq(sessions.userId, sessionUser.id),
           ));
 
-        const sessionToken = sessionData.session.token;
+        const sessionToken = currentSession.token;
         if (sessionToken) {
           try {
             const cachedRaw = await redis.get(sessionToken);
@@ -281,19 +288,21 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   // =========================================================================
   .post(
     '/register',
-    async ({ body, request, set }) => {
-      const { ipAddress, userAgent } = getIpAndUserAgent(request);
-      const expectedHostname = (() => {
-        try { return request.headers.get('origin') ? new URL(request.headers.get('origin')!).hostname : undefined; } catch { return undefined; }
-      })();
-      const result = await register(body, userAgent, ipAddress, expectedHostname, request.headers.get('x-request-id') ?? undefined);
+    async ({ body, request, set, ipAddress, userAgent }) => {
+      const result = await register(
+        body,
+        userAgent,
+        ipAddress,
+        getExpectedOriginHostname(request),
+        request.headers.get('x-request-id') ?? undefined,
+      );
       set.status = 201;
       return result;
     },
     {
       body: TenantRegisterBodySchema,
       response: { 201: TenantRegisterResponseSchema },
-      beforeHandle: registerRateLimit as any,
+      beforeHandle: registerRateLimit,
     }
   )
 
@@ -302,32 +311,28 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   // =========================================================================
   .post(
     '/create-company',
-    async ({ body, request, set }) => {
-      const sessionData = await auth.api.getSession({
-        headers: request.headers,
-      });
+    async ({ body, request, set, ipAddress }) => {
+      const { user: sessionUser, session: currentSession, twoFactorEnabled } = await requireVerifiedSession(
+        request,
+        'Debes haber iniciado sesión con una cuenta activa y verificada para registrar una empresa',
+      );
 
-      if (!sessionData?.user) {
-        set.status = 401;
-        throw new UnauthorizedError('Debes haber iniciado sesión para registrar una empresa');
-      }
+      await requireMfaStepUp(sessionUser.id, currentSession.id, twoFactorEnabled);
 
-      if (sessionData.user.isActive === false || sessionData.user.emailVerified !== true) {
-        throw new UnauthorizedError('La cuenta debe estar activa y tener el correo verificado');
-      }
-
-      const { ipAddress } = getIpAndUserAgent(request);
-      const expectedHostname = (() => {
-        try { return request.headers.get('origin') ? new URL(request.headers.get('origin')!).hostname : undefined; } catch { return undefined; }
-      })();
-      const result = await onboardTenant(sessionData.user.id, body, ipAddress, expectedHostname, request.headers.get('x-request-id') ?? undefined);
+      const result = await onboardTenant(
+        sessionUser.id,
+        body,
+        ipAddress,
+        getExpectedOriginHostname(request),
+        request.headers.get('x-request-id') ?? undefined,
+      );
       set.status = 201;
       return result;
     },
     {
       body: TenantOnboardBodySchema,
       response: { 201: TenantRegisterResponseSchema },
-      beforeHandle: registerRateLimit as any,
+      beforeHandle: registerRateLimit,
     }
   )
 
@@ -346,11 +351,11 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   }, {
     params: t.Object({ slug: t.String() }),
     response: t.Object({ available: t.Boolean() }),
-    beforeHandle: checkRateLimit as any,
+    beforeHandle: checkRateLimit,
   })
 
   // =========================================================================
-  // GET /check-ruc/:ruc — RUC availability check (global scope)
+  // GET /check-ruc/:ruc — RUC availability check (strict anti-enumeration limit)
   // =========================================================================
   .get('/check-ruc/:ruc', async ({ params }) => {
     const [existing] = await adminDb
@@ -362,11 +367,11 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   }, {
     params: t.Object({ ruc: t.String() }),
     response: t.Object({ available: t.Boolean() }),
-    beforeHandle: checkRateLimit as any,
+    beforeHandle: sensitiveCheckRateLimit,
   })
 
   // =========================================================================
-  // GET /check-email/:email — Email availability check (global scope)
+  // GET /check-email/:email — Email availability check (strict anti-enumeration limit)
   // =========================================================================
   .get('/check-email/:email', async ({ params }) => {
     const normalized = params.email.trim().toLowerCase();
@@ -379,7 +384,7 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   }, {
     params: t.Object({ email: t.String() }),
     response: t.Object({ available: t.Boolean() }),
-    beforeHandle: checkRateLimit as any,
+    beforeHandle: sensitiveCheckRateLimit,
   })
 
   // =========================================================================
@@ -413,7 +418,7 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants' })
   }, {
     query: t.Object({ domain: t.String() }),
     response: t.Object({ status: t.String() }),
-    beforeHandle: checkRateLimit as any,
+    beforeHandle: checkRateLimit,
   })
 
   // =========================================================================

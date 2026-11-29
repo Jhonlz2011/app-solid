@@ -2,7 +2,7 @@ import { adminDb } from '../../core/db';
 import { authUsers as users, companies, member, entities } from '@app/schema/tables';
 import { eq, and } from '@app/schema';
 import type { ProfileEntityType } from '@app/schema/dto';
-import { getUserRoles, getUserPermissions } from '../rbac/rbac.permission.service';
+import { getUserAuthContext } from '../rbac/rbac.permission.service';
 import { getMenuForUser } from '../settings/menu.service';
 import { broadcastToUser } from '../../core/sse';
 import { RealtimeEvents } from '@app/schema/realtime-events';
@@ -26,105 +26,94 @@ export function mapEntity(entity: { id: string; business_name: string; is_client
  * Company resolution: activeCompanyId (from auth-guard via activeOrganizationId) is the source of truth.
  * Entity resolution: member.entityId (per-org) is the source of truth, NOT user.entity_id (denormalized).
  */
-export async function getMe(userId: string | number, activeCompanyId?: number | null) {
+export async function getMe(
+  userId: string | number,
+  activeCompanyId?: number | null,
+  prefetchedRbac?: { roles: string[]; permissions: string[] },
+) {
   const userIdStr = String(userId);
-  const user = await adminDb.query.authUsers.findFirst({
-    where: eq(users.id, userIdStr),
-    columns: {
-      id: true,
-      company_id: true,
-      email: true,
-      username: true,
-      displayUsername: true,
-      name: true,
-      image: true,
-      twoFactorEnabled: true,
-      is_active: true,
-      must_change_password: true,
-      last_login: true,
-      emailVerified: true,
-    },
-  });
-
-  if (!user) throw new AuthError('Usuario no encontrado');
-
-  // Respect the auth-guard decision: if activeCompanyId is null/0,
-  // the user has multiple orgs and needs to pick one.
   const resolvedCompanyId = activeCompanyId || null;
 
-  // Resolve entity from member table (per-org entity mapping).
-  let resolvedEntityId: string | null = null;
-  let resolvedEntity: Parameters<typeof mapEntity>[0] = null;
-  let resolvedOrganizationId: string | null = null;
-  let membershipStatus: 'ACTIVE' | 'SUSPENDED' | 'REMOVED' | null = null;
-
-  if (resolvedCompanyId) {
-    const [memberRow] = await adminDb
-      .select({
-        entityId: member.entityId,
-        entityBusinessName: entities.business_name,
-        entityIsClient: entities.is_client,
-        entityIsSupplier: entities.is_supplier,
-        entityIsEmployee: entities.is_employee,
-        organizationId: member.organizationId,
-        membershipStatus: member.status,
-      })
-      .from(member)
-      .innerJoin(companies, eq(companies.organization_id, member.organizationId))
-      .leftJoin(entities, and(
-        eq(entities.id, member.entityId),
-        eq(entities.company_id, resolvedCompanyId),
-      ))
-      .where(
-        and(
-          eq(member.userId, userIdStr),
-          eq(companies.id, resolvedCompanyId),
-        )
-      )
-      .limit(1);
-
-    if (memberRow?.entityId) {
-      resolvedEntityId = memberRow.entityId;
-      resolvedEntity = {
-        id: memberRow.entityId,
-        business_name: memberRow.entityBusinessName || '',
-        is_client: memberRow.entityIsClient,
-        is_supplier: memberRow.entityIsSupplier,
-        is_employee: memberRow.entityIsEmployee,
-      };
-    }
-    resolvedOrganizationId = memberRow?.organizationId ?? null;
-    membershipStatus = (memberRow?.membershipStatus as 'ACTIVE' | 'SUSPENDED' | 'REMOVED' | null) ?? null;
-  }
-
-  const rbacContext = resolvedCompanyId
-    ? Promise.all([
-        getUserRoles(user.id, resolvedCompanyId),
-        getUserPermissions(user.id, resolvedCompanyId),
-      ]).then(([roles, permissions]) => ({ roles, permissions }))
-    : Promise.resolve({ roles: [] as string[], permissions: [] as string[] });
-
-  const [{ roles, permissions }, [company], modules, entitlements] = await Promise.all([
-    rbacContext,
+  // Run user lookup, member+entity+companySlug join, RBAC context, and entitlements in PARALLEL
+  const [user, memberRows, rbacContext, entitlements] = await Promise.all([
+    adminDb.query.authUsers.findFirst({
+      where: eq(users.id, userIdStr),
+      columns: {
+        id: true,
+        company_id: true,
+        email: true,
+        username: true,
+        displayUsername: true,
+        name: true,
+        image: true,
+        twoFactorEnabled: true,
+        is_active: true,
+        must_change_password: true,
+        last_login: true,
+        emailVerified: true,
+      },
+    }),
     resolvedCompanyId
       ? adminDb
-          .select({ slug: companies.slug })
-          .from(companies)
-          .where(eq(companies.id, resolvedCompanyId))
+          .select({
+            entityId: member.entityId,
+            entityBusinessName: entities.business_name,
+            entityIsClient: entities.is_client,
+            entityIsSupplier: entities.is_supplier,
+            entityIsEmployee: entities.is_employee,
+            organizationId: member.organizationId,
+            membershipStatus: member.status,
+            companySlug: companies.slug,
+          })
+          .from(member)
+          .innerJoin(companies, eq(companies.organization_id, member.organizationId))
+          .leftJoin(entities, and(
+            eq(entities.id, member.entityId),
+            eq(entities.company_id, resolvedCompanyId),
+          ))
+          .where(
+            and(
+              eq(member.userId, userIdStr),
+              eq(companies.id, resolvedCompanyId),
+            )
+          )
           .limit(1)
       : Promise.resolve([]),
     resolvedCompanyId
-      ? getMenuForUser(user.id, resolvedCompanyId)
-      : Promise.resolve([]),
+      ? (prefetchedRbac ? Promise.resolve(prefetchedRbac) : getUserAuthContext(userIdStr, resolvedCompanyId))
+      : Promise.resolve({ roles: [] as string[], permissions: [] as string[] }),
     resolvedCompanyId
       ? getTenantEntitlements(resolvedCompanyId)
       : Promise.resolve(null),
   ]);
 
+  if (!user) throw new AuthError('Usuario no encontrado');
+
+  const memberRow = memberRows[0];
+  let resolvedEntityId: string | null = null;
+  let resolvedEntity: Parameters<typeof mapEntity>[0] = null;
+  if (memberRow?.entityId) {
+    resolvedEntityId = memberRow.entityId;
+    resolvedEntity = {
+      id: memberRow.entityId,
+      business_name: memberRow.entityBusinessName || '',
+      is_client: memberRow.entityIsClient,
+      is_supplier: memberRow.entityIsSupplier,
+      is_employee: memberRow.entityIsEmployee,
+    };
+  }
+  const resolvedOrganizationId = memberRow?.organizationId ?? null;
+  const membershipStatus = (memberRow?.membershipStatus as 'ACTIVE' | 'SUSPENDED' | 'REMOVED' | null) ?? null;
+
+  const { roles, permissions } = rbacContext;
+  const modules = resolvedCompanyId
+    ? await getMenuForUser(user.id, resolvedCompanyId, { roles, permissions, entitlements })
+    : [];
+
   return {
     id: user.id,
     companyId: resolvedCompanyId ?? 0,
-    companySlug: company?.slug ?? null,
+    companySlug: memberRow?.companySlug ?? null,
     email: user.email,
     name: user.name,
     username: user.username || user.name,

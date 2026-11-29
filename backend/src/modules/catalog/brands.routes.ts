@@ -15,7 +15,7 @@ import type { BrandBodyType, BrandUpdateType } from '@app/schema/dto';
 
 const parseArray = (val?: string) => val?.split(',').filter(Boolean);
 
-export const brandRoutes = new Elysia({ prefix: '/brands' })
+export const brandRoutes = new Elysia({ prefix: '/brands', tags: ['Catalogs'] })
     .use(tenantGuard)
     .use(rbac)
 

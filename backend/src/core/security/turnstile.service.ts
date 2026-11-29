@@ -1,6 +1,6 @@
 import { env } from '../../config/env';
 import { DomainError } from '../errors';
-import { redis } from '../cache/redis';
+import { setNxEx } from '../cache/redis';
 import { normalizeHost } from '@app/schema/utils';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -132,8 +132,8 @@ export async function verifyTurnstileToken(
   // explicit across API replicas and closes replay races after verification.
   const tokenKey = `turnstile:used:${createHash('sha256').update(token).digest('hex')}`;
   try {
-    const claimed = await redis.set(tokenKey, options.requestId || 'verified', 'EX', 180, 'NX');
-    if (claimed !== 'OK') {
+    const claimed = await setNxEx(tokenKey, options.requestId || 'verified', 180);
+    if (!claimed) {
       throw new DomainError('La verificación de seguridad ya fue utilizada.', 403);
     }
   } catch (error) {

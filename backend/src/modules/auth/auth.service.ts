@@ -1,4 +1,4 @@
-import { db, adminDb } from '../../core/db';
+import { adminDb, type Tx } from '../../core/db';
 import { authUsers as users, companies, sriEstablishments, entities, authUserRoles, authRoles, authRolePermissions, organization, member, saasPlans, saasPlanFeatures } from '@app/schema/tables';
 import { eq, and, sql } from '@app/schema';
 import { SAAS_PLAN_IDS, type SaasPlanId, type TaxRegimeType } from '@app/schema/enums';
@@ -13,11 +13,11 @@ import {
 } from './provisioning.service';
 import { verifyTurnstileToken, hashPassword } from '../../core/security';
 import { createCredentialIdentity } from './identity.service';
-import { v7 as uuidv7 } from 'uuid';
 import { mapEntity } from '../profile/profile.service';
 import { auth } from '../../config/better-auth';
 import { env } from '../../config/env';
 import { redis } from '../../core/cache/redis';
+import { invalidateMembershipCache } from '../../core/cache/auth-cache';
 
 // ============================================================================
 // SHARED TYPES
@@ -70,7 +70,7 @@ interface ProvisionResult {
  * Called by both `register()` (new user) and `onboardTenant()` (existing OAuth user).
  */
 async function provisionTenant(
-  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  tx: Tx,
   data: CompanyData,
   ownerInfo: {
     userId: string;
@@ -129,7 +129,7 @@ async function provisionTenant(
   if (existingRuc) throw new DomainError('Este RUC ya está registrado', 409);
 
   // 2. Create Better Auth Organization (UUIDv7)
-  const orgId = uuidv7();
+  const orgId = Bun.randomUUIDv7();
   const orgDisplayName = (data.tradeName && data.tradeName.trim().length > 0)
     ? data.tradeName.trim()
     : data.businessName;
@@ -221,30 +221,31 @@ async function provisionTenant(
   await seedCompanyVirtualLocations(tx, company.id);
   await seedCompanyWarehouse(tx, company.id, company.main_address, ownerEntity.id);
 
-  // 10. Query roles and permissions for initial response (type-safe Drizzle)
-  const txRoles = await tx
-    .select({ roleName: authRoles.name })
-    .from(authUserRoles)
-    .innerJoin(authRoles, and(
-      eq(authUserRoles.role_id, authRoles.id),
-      eq(authUserRoles.company_id, authRoles.company_id),
-    ))
-    .where(and(
-      eq(authUserRoles.user_id, ownerInfo.userId),
-      eq(authUserRoles.company_id, company.id),
-    ));
-
-  const txPermissions = await tx
-    .selectDistinct({ slug: authRolePermissions.permission_slug })
-    .from(authUserRoles)
-    .innerJoin(authRolePermissions, and(
-      eq(authUserRoles.role_id, authRolePermissions.role_id),
-      eq(authUserRoles.company_id, authRolePermissions.company_id),
-    ))
-    .where(and(
-      eq(authUserRoles.user_id, ownerInfo.userId),
-      eq(authUserRoles.company_id, company.id),
-    ));
+  // 10. Query roles and permissions for initial response in parallel
+  const [txRoles, txPermissions] = await Promise.all([
+    tx
+      .select({ roleName: authRoles.name })
+      .from(authUserRoles)
+      .innerJoin(authRoles, and(
+        eq(authUserRoles.role_id, authRoles.id),
+        eq(authUserRoles.company_id, authRoles.company_id),
+      ))
+      .where(and(
+        eq(authUserRoles.user_id, ownerInfo.userId),
+        eq(authUserRoles.company_id, company.id),
+      )),
+    tx
+      .selectDistinct({ slug: authRolePermissions.permission_slug })
+      .from(authUserRoles)
+      .innerJoin(authRolePermissions, and(
+        eq(authUserRoles.role_id, authRolePermissions.role_id),
+        eq(authUserRoles.company_id, authRolePermissions.company_id),
+      ))
+      .where(and(
+        eq(authUserRoles.user_id, ownerInfo.userId),
+        eq(authUserRoles.company_id, company.id),
+      )),
+  ]);
 
   const roles = txRoles.map(r => r.roleName);
   const permissions = txPermissions.map(r => r.slug);
@@ -316,7 +317,8 @@ export async function register(
     throw new DomainError('Este correo electrónico ya está registrado', 409, { code: 'EMAIL_ALREADY_EXISTS' });
   }
 
-  const result = await db.transaction(async (tx) => {
+  // Use adminDb.transaction so tenant provisioning never inherits stale tenantStorage context
+  const result = await adminDb.transaction(async (tx) => {
     // Credential writes are centralized in identity.service so registration,
     // invitations and tenant-admin creation share one Better Auth-compatible
     // password/account boundary.
@@ -356,7 +358,7 @@ export async function register(
   });
 
   // Trigger verification email for the new unverified credential identity
-  await redis.del(`email_cooldown:${result.user.email.toLowerCase()}`).catch(() => {});
+  await redis.unlink(`email_cooldown:${result.user.email.toLowerCase()}`).catch(() => {});
 
   try {
     await auth.api.sendVerificationEmail({
@@ -377,6 +379,7 @@ export async function register(
     );
   }
 
+  await invalidateMembershipCache(result.company.organizationId, result.user.id);
   return result;
 }
 
@@ -411,7 +414,8 @@ export async function onboardTenant(
     throw new DomainError('Debes verificar tu correo antes de crear una empresa', 403);
   }
 
-  const result = await db.transaction(async (tx) => {
+  // Use adminDb.transaction so tenant provisioning never inherits stale tenantStorage context
+  const result = await adminDb.transaction(async (tx) => {
     // Provision tenant (company, org, entities, RBAC seeds)
     const provision = await provisionTenant(tx, data, {
       userId: existingUser.id,
@@ -437,5 +441,6 @@ export async function onboardTenant(
     };
   });
 
+  await invalidateMembershipCache(result.company.organizationId, result.user.id);
   return result;
 }

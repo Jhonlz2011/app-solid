@@ -13,7 +13,7 @@ import {
 import { MenuItemUpdateBodySchema, MenuItemReorderBodySchema, IdParamSchema } from '@app/schema/backend';
 import { DomainError } from '../../core/errors';
 
-export const modulesRoutes = new Elysia({ prefix: '/modules' })
+export const modulesRoutes = new Elysia({ prefix: '/modules', tags: ['Settings'] })
     .use(tenantGuard)
     .use(rbac)
     /**

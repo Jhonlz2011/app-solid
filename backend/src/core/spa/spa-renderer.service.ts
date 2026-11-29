@@ -3,6 +3,7 @@ import { companies } from '@app/schema/tables';
 import { eq } from '@app/schema';
 import type { TenantBrandingType } from '@app/schema/backend';
 import { env } from '../../config/env';
+import { redis } from '../cache/redis';
 import { resolveSlugFromHost, getContrastColor, isHexColor, THEME_PRESETS, BRANDING_DEFAULTS } from '@app/schema/utils';
 import { getTenantRouteMetadata } from '../../modules/settings/menu.service';
 
@@ -11,7 +12,7 @@ let cachedHtml: string | null = null;
 let lastHtmlFetchTime = 0;
 const HTML_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
 
-// Database query caching for companies by slug
+// Database query caching for companies by slug (L1 short in-memory + L2 Redis for multi-replica coherence)
 interface TenantBrandingRow {
     id: number;
     slug: string;
@@ -30,19 +31,51 @@ interface TenantCacheEntry {
     timestamp: number;
 }
 const tenantCache = new Map<string, TenantCacheEntry>();
-const TENANT_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutos
+const TENANT_L1_TTL_MS = 15 * 1000; // 15s L1 cache for burst absorption
+const TENANT_L2_TTL_SECONDS = 120; // 2 min L2 Redis cache shared across replicas
+const TENANT_MISS_TTL_SECONDS = 30;
 const MAX_TENANT_CACHE_SIZE = 500;
+const TENANT_MISS_SENTINEL = '__NONE__';
+
+function tenantSlugCacheKey(slug: string): string {
+    return `tenant:slug:${slug}`;
+}
+
+function setTenantL1(slug: string, company: TenantBrandingRow | null, now: number): void {
+    if (tenantCache.size >= MAX_TENANT_CACHE_SIZE) {
+        const oldestKey = tenantCache.keys().next().value;
+        if (oldestKey) tenantCache.delete(oldestKey);
+    }
+    tenantCache.set(slug, { company, timestamp: now });
+}
 
 export function invalidateTenantCache(slug: string): void {
     tenantCache.delete(slug);
+    redis.unlink(tenantSlugCacheKey(slug)).catch(() => {});
 }
 
-/** Shared tenant branding query with in-memory TTL cache. Used by serveSpa, tenant-info, and tenant-manifest. */
+/** Shared tenant branding & org query with L1 (15s) + L2 Redis (120s) cache. */
 export async function getTenantBySlug(slug: string) {
     const now = Date.now();
-    const cached = tenantCache.get(slug);
-    if (cached && (now - cached.timestamp < TENANT_CACHE_TTL_MS)) {
-        return cached.company;
+    const l1 = tenantCache.get(slug);
+    if (l1 && (now - l1.timestamp < TENANT_L1_TTL_MS)) {
+        return l1.company;
+    }
+
+    const redisKey = tenantSlugCacheKey(slug);
+    try {
+        const l2 = await redis.get(redisKey);
+        if (l2 === TENANT_MISS_SENTINEL) {
+            setTenantL1(slug, null, now);
+            return null;
+        }
+        if (l2) {
+            const parsed = JSON.parse(l2) as TenantBrandingRow;
+            setTenantL1(slug, parsed, now);
+            return parsed;
+        }
+    } catch {
+        /* Redis unavailable — fall back to Postgres */
     }
 
     const [dbCompany] = await adminDb
@@ -63,13 +96,15 @@ export async function getTenantBySlug(slug: string) {
         .limit(1);
 
     const company = dbCompany || null;
-
-    // FIFO eviction: remove oldest entry if cache exceeds max size
-    if (tenantCache.size >= MAX_TENANT_CACHE_SIZE) {
-        const oldestKey = tenantCache.keys().next().value;
-        if (oldestKey) tenantCache.delete(oldestKey);
-    }
-    tenantCache.set(slug, { company, timestamp: now });
+    setTenantL1(slug, company, now);
+    redis
+        .set(
+            redisKey,
+            company ? JSON.stringify(company) : TENANT_MISS_SENTINEL,
+            'EX',
+            company ? TENANT_L2_TTL_SECONDS : TENANT_MISS_TTL_SECONDS,
+        )
+        .catch(() => {});
     return company;
 }
 

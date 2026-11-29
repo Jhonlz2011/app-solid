@@ -1,7 +1,6 @@
 import { Elysia } from 'elysia';
 import { tenantGuard } from '../../plugins/tenant-guard';
 import { rbac } from '../../plugins/rbac';
-import { getIpAndUserAgent } from '../../plugins/ip';
 import { vehiclesService } from './vehicles.service';
 import {
     CarrierVehicleBodySchema,
@@ -9,7 +8,7 @@ import {
     IdParamSchema,
 } from '@app/schema/backend';
 
-export const vehiclesRoutes = new Elysia({ prefix: '/settings/vehicles' })
+export const vehiclesRoutes = new Elysia({ prefix: '/settings/vehicles', tags: ['Settings'] })
     .use(tenantGuard)
     .use(rbac)
     .get(
@@ -33,12 +32,11 @@ export const vehiclesRoutes = new Elysia({ prefix: '/settings/vehicles' })
     )
     .post(
         '/',
-        async ({ currentCompanyId, body, set, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, body, set, headers, currentUserId, clientIp }) => {
             const vehicle = await vehiclesService.create(
                 currentCompanyId,
                 body,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
             set.status = 201;
             return vehicle;
@@ -50,13 +48,12 @@ export const vehiclesRoutes = new Elysia({ prefix: '/settings/vehicles' })
     )
     .put(
         '/:id',
-        async ({ currentCompanyId, params, body, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, params, body, headers, currentUserId, clientIp }) => {
             return vehiclesService.update(
                 currentCompanyId,
                 Number(params.id),
                 body,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -67,12 +64,11 @@ export const vehiclesRoutes = new Elysia({ prefix: '/settings/vehicles' })
     )
     .delete(
         '/:id',
-        async ({ currentCompanyId, params, set, headers, currentUserId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ currentCompanyId, params, set, headers, currentUserId, clientIp }) => {
             await vehiclesService.delete(
                 currentCompanyId,
                 Number(params.id),
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
             set.status = 204;
         },

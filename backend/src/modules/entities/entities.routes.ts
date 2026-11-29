@@ -23,7 +23,6 @@ import {
 import type { EntityBodyType, EntityAddressType, EntityContactType, DepartmentType, JobTitleType, EntityType, EntityListResponseType } from '@app/schema/dto';
 import type { PersonType, TaxIdType } from '@app/schema/enums';
 import type { CursorDirection } from '../../core/db/paginator';
-import { getIpAndUserAgent } from '../../plugins/ip';
 import { rbac } from '../../plugins/rbac';
 import { createEntityService } from './entities.service';
 import { addAddress, addContact, updateContact, deleteContact, createDepartment, createJobTitle } from './entities.command.service';
@@ -33,7 +32,7 @@ import { getAddresses, getContacts, listDepartments, listJobTitles, lookupEntity
  * Entities routes — lightweight endpoints for entity picker/autocomplete, departments, job-titles, and taxId lookup.
  * Mounted at /api/entities via server.ts.
  */
-export const entityRoutes = new Elysia({ prefix: '/entities' })
+export const entityRoutes = new Elysia({ prefix: '/entities', tags: ['Entities'] })
     .use(tenantGuard)
     .get(
         '/',
@@ -95,18 +94,22 @@ export const entityRoutes = new Elysia({ prefix: '/entities' })
  * Generic route factory that builds standard CRUD endpoints for any Entity type.
  * Mounted at: /api/clients, /api/suppliers, /api/employees.
  */
-interface EntityRouteConfig {
-    prefix: string;
+type EntityPermissionModule = 'clients' | 'suppliers' | 'employees';
+
+interface EntityRouteConfig<TPrefix extends string> {
+    prefix: TPrefix;
     type: EntityType;
-    permission: string;
+    permission: EntityPermissionModule;
+    tag: string;
 }
 
 const parseArray = (val?: string) => val?.split(',').filter(Boolean);
 
-export function createEntityRoutes(config: EntityRouteConfig) {
+export function createEntityRoutes<const TPrefix extends string>(config: EntityRouteConfig<TPrefix>) {
     const service = createEntityService(config.type);
+    const perm = config.permission;
 
-    return new Elysia({ prefix: config.prefix })
+    return new Elysia({ prefix: config.prefix, tags: [config.tag] })
         .use(tenantGuard)
         .use(rbac)
         // List with cursor pagination
@@ -131,7 +134,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             {
                 query: EntityListQuerySchema,
                 response: EntityListResponseSchema,
-                permission: `${config.permission}.read`,
+                permission: `${perm}.read`,
             }
         )
         // Get faceted filter values + counts (with cross-filtering)
@@ -148,7 +151,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             },
             {
                 query: EntityFacetsQuerySchema,
-                permission: `${config.permission}.read`,
+                permission: `${perm}.read`,
             }
         )
         .get(
@@ -157,16 +160,15 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             {
                 params: IdStringParamSchema,
                 response: EntityDetailResponseSchema,
-                permission: `${config.permission}.read`,
+                permission: `${perm}.read`,
             }
         )
         .post(
             '/',
-            async ({ body, set, headers, currentUserId, currentCompanyId, request }) => {
-                const { ipAddress } = getIpAndUserAgent(request);
+            async ({ body, set, headers, currentUserId, currentCompanyId, clientIp }) => {
                 const entity = await service.create(
                     body as EntityBodyType,
-                    { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] },
+                    { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] },
                     currentCompanyId
                 );
                 set.status = 201;
@@ -175,17 +177,16 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             {
                 body: EntityBodySchema,
                 response: EntityDetailResponseSchema,
-                permission: `${config.permission}.create`,
+                permission: `${perm}.create`,
             }
         )
         .put(
             '/:id',
-            ({ params, body, headers, currentUserId, currentCompanyId, request }) => {
-                const { ipAddress } = getIpAndUserAgent(request);
+            ({ params, body, headers, currentUserId, currentCompanyId, clientIp }) => {
                 return service.update(
                     params.id,
                     body as Partial<EntityBodyType>,
-                    { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] },
+                    { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] },
                     currentCompanyId
                 );
             },
@@ -193,39 +194,37 @@ export function createEntityRoutes(config: EntityRouteConfig) {
                 params: IdStringParamSchema,
                 body: EntityUpdateBodySchema,
                 response: EntityDetailResponseSchema,
-                permission: `${config.permission}.update`,
+                permission: `${perm}.update`,
             }
         )
         // Bulk deactivate (soft delete)
         .delete(
             '/bulk',
-            async ({ body, headers, currentUserId, currentCompanyId, request }) => {
-                const { ipAddress } = getIpAndUserAgent(request);
+            async ({ body, headers, currentUserId, currentCompanyId, clientIp }) => {
                 return service.bulkDelete(
                     body.ids,
-                    { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] },
+                    { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] },
                     currentCompanyId
                 );
             },
             {
                 body: BulkStringIdsBodySchema,
-                permission: `${config.permission}.delete`,
+                permission: `${perm}.delete`,
             }
         )
         // Bulk restore
         .patch(
             '/bulk/restore',
-            async ({ body, headers, currentUserId, currentCompanyId, request }) => {
-                const { ipAddress } = getIpAndUserAgent(request);
+            async ({ body, headers, currentUserId, currentCompanyId, clientIp }) => {
                 return service.bulkRestore(
                     body.ids,
-                    { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] },
+                    { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] },
                     currentCompanyId
                 );
             },
             {
                 body: BulkStringIdsBodySchema,
-                permission: `${config.permission}.restore`,
+                permission: `${perm}.restore`,
             }
         )
         // Pre-flight: check references
@@ -235,58 +234,55 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             {
                 params: IdStringParamSchema,
                 response: EntityReferencesResponseSchema,
-                permission: `${config.permission}.read`,
+                permission: `${perm}.read`,
             }
         )
         // Soft delete
         .patch(
             '/:id/deactivate',
-            async ({ params, set, headers, currentUserId, currentCompanyId, request }) => {
-                const { ipAddress } = getIpAndUserAgent(request);
+            async ({ params, set, headers, currentUserId, currentCompanyId, clientIp }) => {
                 await service.softDelete(
                     params.id,
                     undefined,
-                    { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] },
+                    { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] },
                     currentCompanyId
                 );
                 set.status = 204;
             },
             {
                 params: IdStringParamSchema,
-                permission: `${config.permission}.delete`,
+                permission: `${perm}.delete`,
             }
         )
         // Restore
         .patch(
             '/:id/restore',
-            async ({ params, headers, currentUserId, currentCompanyId, request }) => {
-                const { ipAddress } = getIpAndUserAgent(request);
+            async ({ params, headers, currentUserId, currentCompanyId, clientIp }) => {
                 return service.restore(
                     params.id,
-                    { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] },
+                    { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] },
                     currentCompanyId
                 );
             },
             {
                 params: IdStringParamSchema,
-                permission: `${config.permission}.restore`,
+                permission: `${perm}.restore`,
             }
         )
         // Hard delete
         .delete(
             '/:id',
-            async ({ params, set, headers, currentUserId, currentCompanyId, request }) => {
-                const { ipAddress } = getIpAndUserAgent(request);
+            async ({ params, set, headers, currentUserId, currentCompanyId, clientIp }) => {
                 await service.hardDelete(
                     params.id,
-                    { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] },
+                    { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] },
                     currentCompanyId
                 );
                 set.status = 204;
             },
             {
                 params: IdStringParamSchema,
-                permission: `${config.permission}.destroy`,
+                permission: `${perm}.destroy`,
             }
         )
         // Addresses
@@ -295,7 +291,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             ({ params, currentCompanyId }) => getAddresses(params.id, currentCompanyId),
             {
                 params: IdStringParamSchema,
-                permission: `${config.permission}.read`,
+                permission: `${perm}.read`,
             }
         )
         .post(
@@ -308,7 +304,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             {
                 params: IdStringParamSchema,
                 body: AddressBodySchema,
-                permission: `${config.permission}.update`,
+                permission: `${perm}.update`,
             }
         )
         // Contacts
@@ -317,7 +313,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             ({ params, currentCompanyId }) => getContacts(params.id, currentCompanyId),
             {
                 params: IdStringParamSchema,
-                permission: `${config.permission}.read`,
+                permission: `${perm}.read`,
             }
         )
         .post(
@@ -330,7 +326,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             {
                 params: IdStringParamSchema,
                 body: ContactBodySchema,
-                permission: `${config.permission}.update`,
+                permission: `${perm}.update`,
             }
         )
         .put(
@@ -339,7 +335,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             {
                 params: t.Object({ contactId: t.Numeric() }),
                 body: t.Partial(ContactBodySchema),
-                permission: `${config.permission}.update`,
+                permission: `${perm}.update`,
             }
         )
         .delete(
@@ -350,7 +346,7 @@ export function createEntityRoutes(config: EntityRouteConfig) {
             },
             {
                 params: t.Object({ contactId: t.Numeric() }),
-                permission: `${config.permission}.update`,
+                permission: `${perm}.update`,
             }
         );
 }
@@ -362,16 +358,19 @@ export const clientRoutes = createEntityRoutes({
     prefix: '/clients',
     type: 'client',
     permission: 'clients',
+    tag: 'Clients',
 });
 
 export const supplierRoutes = createEntityRoutes({
     prefix: '/suppliers',
     type: 'supplier',
     permission: 'suppliers',
+    tag: 'Suppliers',
 });
 
 export const employeeRoutes = createEntityRoutes({
     prefix: '/employees',
     type: 'employee',
     permission: 'employees',
+    tag: 'Employees',
 });

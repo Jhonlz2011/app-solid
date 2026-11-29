@@ -1,15 +1,12 @@
 import { Elysia } from 'elysia';
-import { Webhook } from 'svix';
 import { env } from '../../config/env';
-import { db } from '../../core/db';
+import { adminDb } from '../../core/db';
 import { emailLogs } from '@app/schema/tables';
+import { verifyResendWebhook } from '../../core/email';
 
-// Singleton: instanciar una sola vez al cargar el módulo
-const wh = env.RESEND_WEBHOOK_SECRET ? new Webhook(env.RESEND_WEBHOOK_SECRET) : null;
-
-export const webhooksRoutes = new Elysia({ prefix: '/webhooks' })
+export const webhooksRoutes = new Elysia({ prefix: '/webhooks', tags: ['Webhooks'] })
   .post('/resend', async ({ request, set }) => {
-    if (!wh) {
+    if (!env.RESEND_WEBHOOK_SECRET) {
       console.error('❌ RESEND_WEBHOOK_SECRET no está configurado en .env');
       set.status = 500;
       return { error: 'Configuración del servidor incompleta' };
@@ -34,11 +31,15 @@ export const webhooksRoutes = new Elysia({ prefix: '/webhooks' })
 
     let event: { type: string; data: Record<string, any> };
     try {
-      event = wh.verify(rawBody, {
-        'svix-id': svixId,
-        'svix-timestamp': svixTimestamp,
-        'svix-signature': svixSignature,
-      }) as typeof event;
+      event = verifyResendWebhook({
+        payload: rawBody,
+        headers: {
+          id: svixId,
+          timestamp: svixTimestamp,
+          signature: svixSignature,
+        },
+        webhookSecret: env.RESEND_WEBHOOK_SECRET,
+      }) as unknown as { type: string; data: Record<string, any> };
     } catch (err) {
       console.error('❌ Firma de webhook inválida:', err);
       set.status = 400;
@@ -51,7 +52,8 @@ export const webhooksRoutes = new Elysia({ prefix: '/webhooks' })
       const toEmail = Array.isArray(data.to) ? data.to[0] : 'unknown';
       const status = type.split('.')[1] || 'unknown';
 
-      await db
+      // Public webhook has no tenant RLS context — write via adminDb (consistent with email.service.ts)
+      await adminDb
         .insert(emailLogs)
         .values({
           toEmail,

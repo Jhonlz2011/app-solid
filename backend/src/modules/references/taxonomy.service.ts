@@ -1,6 +1,8 @@
-import { sql, ilike, or } from '@app/schema';
+import { eq, ilike, inArray, lte, or, sql } from '@app/schema';
 import { referenceDb } from '../../core/db';
 import { taxonomyCategories, taxonomyAttributes, taxonomyAttributeValues, taxonomyCategoryAttributes } from '@app/schema/tables';
+
+const MAX_VALUES_PER_ATTRIBUTE = 50;
 
 export const taxonomyService = {
     /**
@@ -29,6 +31,7 @@ export const taxonomyService = {
 
     /**
      * Obtiene los metacampos sugeridos y sus valores canónicos para una categoría
+     * en 2 queries (sin N+1) usando ROW_NUMBER() OVER (PARTITION BY attribute_id).
      */
     async getCategoryAttributes(categoryId: number) {
         const attrs = await referenceDb
@@ -39,32 +42,53 @@ export const taxonomyService = {
                 dataType: taxonomyAttributes.data_type,
             })
             .from(taxonomyCategoryAttributes)
-            .innerJoin(taxonomyAttributes, sql`${taxonomyCategoryAttributes.attribute_id} = ${taxonomyAttributes.id}`)
-            .where(sql`${taxonomyCategoryAttributes.category_id} = ${categoryId}`);
+            .innerJoin(taxonomyAttributes, eq(taxonomyCategoryAttributes.attribute_id, taxonomyAttributes.id))
+            .where(eq(taxonomyCategoryAttributes.category_id, categoryId));
 
-        // Cargar valores canónicos para los atributos (colores con hex, etc.)
-        const attributesWithValues = await Promise.all(attrs.map(async (attr) => {
-            const values = await referenceDb
-                .select({
-                    id: taxonomyAttributeValues.id,
-                    name: taxonomyAttributeValues.name,
-                    handle: taxonomyAttributeValues.handle,
-                    metadata: taxonomyAttributeValues.metadata,
-                })
-                .from(taxonomyAttributeValues)
-                .where(sql`${taxonomyAttributeValues.attribute_id} = ${attr.id}`)
-                .limit(50);
-            return {
-                ...attr,
-                values: values.map(v => ({
-                    id: v.id,
-                    name: v.name,
-                    handle: v.handle,
-                    metadata: v.metadata ?? null,
-                })),
+        if (attrs.length === 0) return [];
+
+        const attrIds = attrs.map((attr) => attr.id);
+        const rankedValues = referenceDb
+            .select({
+                id: taxonomyAttributeValues.id,
+                attributeId: taxonomyAttributeValues.attribute_id,
+                name: taxonomyAttributeValues.name,
+                handle: taxonomyAttributeValues.handle,
+                metadata: taxonomyAttributeValues.metadata,
+                rowNum: sql<number>`row_number() over (partition by ${taxonomyAttributeValues.attribute_id} order by ${taxonomyAttributeValues.id})`.as('row_num'),
+            })
+            .from(taxonomyAttributeValues)
+            .where(inArray(taxonomyAttributeValues.attribute_id, attrIds))
+            .as('ranked_values');
+
+        const allValues = await referenceDb
+            .select({
+                id: rankedValues.id,
+                attributeId: rankedValues.attributeId,
+                name: rankedValues.name,
+                handle: rankedValues.handle,
+                metadata: rankedValues.metadata,
+            })
+            .from(rankedValues)
+            .where(lte(rankedValues.rowNum, MAX_VALUES_PER_ATTRIBUTE));
+
+        type AttributeValueMetadata = (typeof allValues)[number]['metadata'];
+        const valuesByAttr = new Map<number, Array<{ id: number; name: string; handle: string; metadata: AttributeValueMetadata }>>();
+        for (const v of allValues) {
+            const list = valuesByAttr.get(v.attributeId);
+            const item = {
+                id: v.id,
+                name: v.name,
+                handle: v.handle,
+                metadata: v.metadata ?? null,
             };
-        }));
+            if (list) list.push(item);
+            else valuesByAttr.set(v.attributeId, [item]);
+        }
 
-        return attributesWithValues;
+        return attrs.map((attr) => ({
+            ...attr,
+            values: valuesByAttr.get(attr.id) ?? [],
+        }));
     }
 };

@@ -1,11 +1,11 @@
 import { adminDb } from '../../core/db';
-import { sessions, companies, member } from '@app/schema/tables';
+import { sessions } from '@app/schema/tables';
 import { eq, and, or, sql } from '@app/schema';
-import { cacheService } from '../../core/cache';
+import { getSessionsGeoMap, purgeSessionsFromRedis } from '../../core/cache/session-cache';
+import { getCachedMembership, resolveOrgIdFromCompany } from '../../core/cache/auth-cache';
 import { broadcastToUser } from '../../core/sse';
 import { RealtimeEvents } from '@app/schema/realtime-events';
 import { DomainError } from '../../core/errors';
-import geoip from 'geoip-lite';
 
 export class AuthError extends DomainError {
   constructor(message: string, status: number = 401) {
@@ -14,23 +14,26 @@ export class AuthError extends DomainError {
   }
 }
 
-/**
- * Resolves a human-friendly location string from an IP address.
- */
-function resolveLocation(ipAddress: string | null): string | null {
-  if (!ipAddress) return null;
-  if (
+function isLocalOrPrivateIp(ipAddress: string | null): boolean {
+  if (!ipAddress) return false;
+  return (
     ipAddress === '127.0.0.1' ||
     ipAddress === '::1' ||
+    ipAddress === 'localhost' ||
     ipAddress.startsWith('192.168.') ||
     ipAddress.startsWith('10.') ||
-    ipAddress.startsWith('172.') ||
-    ipAddress === 'localhost'
-  ) {
-    return 'Red local / Dev';
-  }
-  const geo = geoip.lookup(ipAddress);
-  return geo ? `${geo.city ? `${geo.city}, ` : ''}${geo.country}` : null;
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ipAddress)
+  );
+}
+
+/**
+ * Resolves a human-friendly location string from Cloudflare edge geo headers
+ * stored in Redis at session creation time (0 MB local GeoIP DB overhead).
+ */
+function resolveLocation(ipAddress: string | null, cachedGeo: string | undefined): string | null {
+  if (cachedGeo) return cachedGeo;
+  if (isLocalOrPrivateIp(ipAddress)) return 'Red local / Dev';
+  return null;
 }
 
 export async function getActiveSessions(
@@ -42,22 +45,10 @@ export async function getActiveSessions(
   let organizationId: string | null = null;
 
   if (companyId !== undefined) {
-    const [company] = await adminDb
-      .select({ organizationId: companies.organization_id })
-      .from(companies)
-      .where(eq(companies.id, companyId))
-      .limit(1);
-    if (!company?.organizationId) throw new AuthError('Empresa no encontrada', 404);
-    const [membership] = await adminDb
-      .select({ id: member.id })
-      .from(member)
-      .where(and(
-        eq(member.userId, userIdStr),
-        eq(member.organizationId, company.organizationId),
-      ))
-      .limit(1);
+    organizationId = await resolveOrgIdFromCompany(companyId);
+    if (!organizationId) throw new AuthError('Empresa no encontrada', 404);
+    const membership = await getCachedMembership(organizationId, userIdStr);
     if (!membership) throw new AuthError('El usuario no pertenece a esta empresa', 404);
-    organizationId = company.organizationId;
   }
 
   const tenantCondition = organizationId
@@ -79,17 +70,19 @@ export async function getActiveSessions(
         ...(tenantCondition ? [tenantCondition] : []),
         or(
           sql`${sessions.expiresAt} > NOW()`,
-          currentSessionId ? eq(sessions.id, currentSessionId) : sql`false`
-        )
-      )
+          currentSessionId ? eq(sessions.id, currentSessionId) : sql`false`,
+        ),
+      ),
     )
     .orderBy(sessions.createdAt);
+
+  const geoMap = await getSessionsGeoMap(activeSessions.map((s) => s.id));
 
   const mapped = activeSessions.map((s) => ({
     id: s.id,
     user_agent: s.userAgent ?? null,
     ip_address: s.ipAddress ?? null,
-    location: resolveLocation(s.ipAddress),
+    location: resolveLocation(s.ipAddress, geoMap.get(s.id)),
     created_at: s.createdAt,
     is_current: Boolean(currentSessionId && s.id === currentSessionId),
   }));
@@ -108,13 +101,9 @@ export async function revokeSession(sessionId: string, userId: string | number, 
   const userIdStr = String(userId);
   let tenantCondition;
   if (companyId !== undefined) {
-    const [company] = await adminDb
-      .select({ organizationId: companies.organization_id })
-      .from(companies)
-      .where(eq(companies.id, companyId))
-      .limit(1);
-    if (!company?.organizationId) throw new AuthError('Empresa no encontrada', 404);
-    tenantCondition = eq(sessions.activeOrganizationId, company.organizationId);
+    const organizationId = await resolveOrgIdFromCompany(companyId);
+    if (!organizationId) throw new AuthError('Empresa no encontrada', 404);
+    tenantCondition = eq(sessions.activeOrganizationId, organizationId);
   }
   const deleted = await adminDb
     .delete(sessions)
@@ -127,39 +116,8 @@ export async function revokeSession(sessionId: string, userId: string | number, 
 
   if (deleted.length === 0) throw new AuthError('Sesión no encontrada', 404);
 
-  const token = deleted[0]?.token;
-  if (token) {
-    try {
-      const { redis } = await import('../../core/cache/redis');
-      await Promise.all([
-        redis.del(`session:${token}`),
-        redis.del(`better-auth:session:${token}`),
-        redis.del(token),
-        redis.del(`session:${sessionId}`),
-      ]);
-
-      // Prune revoked token from Better Auth secondaryStorage active-sessions index
-      const activeListKey = `active-sessions-${userIdStr}`;
-      const listRaw = await redis.get(activeListKey);
-      if (listRaw) {
-        const parsed = JSON.parse(listRaw) as Array<{ token: string; expiresAt: number }>;
-        const remaining = parsed.filter(entry => entry.token !== token);
-        if (remaining.length > 0) {
-          const ttl = await redis.ttl(activeListKey);
-          if (ttl > 0) {
-            await redis.set(activeListKey, JSON.stringify(remaining), 'EX', ttl);
-          } else {
-            await redis.set(activeListKey, JSON.stringify(remaining));
-          }
-        } else {
-          await redis.del(activeListKey);
-        }
-      }
-    } catch { /* Redis delete best effort */ }
-  }
-
+  await purgeSessionsFromRedis(userIdStr, deleted);
   broadcastToUser(userIdStr, RealtimeEvents.USER.SESSION_REVOKED, { id: userId, sessionId });
-  cacheService.invalidate(`session:${sessionId}`);
 
   return { success: true } as const;
 }

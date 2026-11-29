@@ -32,14 +32,14 @@ const clearWatchdog = () => {
 
 // --- PUBLIC API ---
 
-export const connect = (token?: string | null) => {
+export const connect = (_legacyToken?: string | null) => {
     const es = eventSource();
     if (es && (es.readyState === EventSource.OPEN || es.readyState === EventSource.CONNECTING)) return;
 
     try {
         const url = new URL(SSE_URL);
         url.searchParams.set('clientId', clientId);
-        if (token) url.searchParams.set('token', token);
+        // Never send session identifiers or tokens in SSE query strings (authenticates strictly via httpOnly cookies)
         if (typeof window !== 'undefined') {
             const currentSlug = resolveSlugFromHost(window.location.hostname);
             if (currentSlug) url.searchParams.set('slug', currentSlug);

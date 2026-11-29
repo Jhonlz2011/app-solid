@@ -2,12 +2,12 @@ import { adminDb } from '../../core/db';
 import { authMenuItems, authMenuCustom } from '@app/schema/tables';
 import { eq, asc, sql, isNull, and, isNotNull } from '@app/schema';
 import type { MenuItemStatus, RbacModule } from '@app/schema/enums';
-import { getUserPermissions, getUserRoles } from '../rbac/rbac.permission.service';
+import { getUserAuthContext } from '../rbac/rbac.permission.service';
 import { cacheService } from '../../core/cache';
 import { DomainError, NotFoundError } from '../../core/errors';
 import { RealtimeEvents } from '@app/schema/realtime-events';
 import { broadcastToTenant } from '../../core/sse/events';
-import { getTenantEntitlements, hasUsableSubscription } from '../saas/entitlements.service';
+import { getTenantEntitlements, hasUsableSubscription, type TenantEntitlements } from '../saas/entitlements.service';
 import { resolveAllowedModulesFromFeatures, FEATURE_TO_MODULES_MAP} from '@app/schema/backend';
 
 
@@ -206,13 +206,26 @@ function filterMenusByPlan(menus: DbMenuItem[], allowedModules: Set<RbacModule>)
  * Get menu tree for a specific user, filtered by their permissions and company plan.
  * Integrates tenant customizations over global system catalog.
  */
-export async function getMenuForUser(userId: string | number, companyId: number): Promise<ModuleConfig[]> {
-    const [roles, permissions, allMenus, entitlements] = await Promise.all([
-        getUserRoles(userId, companyId),
-        getUserPermissions(userId, companyId),
+export async function getMenuForUser(
+    userId: string | number,
+    companyId: number,
+    prefetched?: {
+        roles?: string[];
+        permissions?: string[];
+        entitlements?: TenantEntitlements | null;
+    },
+): Promise<ModuleConfig[]> {
+    const [authCtx, allMenus, entitlements] = await Promise.all([
+        prefetched?.roles && prefetched?.permissions
+            ? Promise.resolve({ roles: prefetched.roles, permissions: prefetched.permissions })
+            : getUserAuthContext(userId, companyId),
         cacheService.getOrSet(`menus:${companyId}`, () => getTenantMenuItems(companyId), 86400),
-        getTenantEntitlements(companyId),
+        prefetched?.entitlements !== undefined
+            ? Promise.resolve(prefetched.entitlements)
+            : getTenantEntitlements(companyId),
     ]);
+
+    const { roles, permissions } = authCtx;
 
     // Step 1: Filter by company's plan features (Tenant Entitlement)
     let planFilteredMenus = allMenus;

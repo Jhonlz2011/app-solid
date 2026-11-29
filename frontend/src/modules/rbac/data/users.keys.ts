@@ -32,8 +32,12 @@ export function normalizeUsersFilters(filters: UsersFilters = {}): {
     if (trimmedSearch) normalized.search = trimmedSearch;
     if (filters.sortBy) normalized.sortBy = filters.sortBy;
     if (filters.sortOrder) normalized.sortOrder = filters.sortOrder;
-    if (filters.isActive && filters.isActive.length > 0) normalized.isActive = [...filters.isActive].sort();
-    if (filters.roles && filters.roles.length > 0) normalized.roles = [...filters.roles].sort();
+    if (filters.isActive && filters.isActive.length > 0) {
+        normalized.isActive = Array.from(new Set(filters.isActive)).sort();
+    }
+    if (filters.roles && filters.roles.length > 0) {
+        normalized.roles = Array.from(new Set(filters.roles)).sort();
+    }
 
     return normalized;
 }
@@ -43,8 +47,8 @@ export function normalizeFacetsFilters(
     filters?: { isActive?: string[]; roles?: string[] },
 ) {
     const trimmedSearch = search?.trim() || undefined;
-    const isActive = filters?.isActive?.length ? [...filters.isActive].sort() : undefined;
-    const roles = filters?.roles?.length ? [...filters.roles].sort() : undefined;
+    const isActive = filters?.isActive?.length ? Array.from(new Set(filters.isActive)).sort() : undefined;
+    const roles = filters?.roles?.length ? Array.from(new Set(filters.roles)).sort() : undefined;
     return { search: trimmedSearch, isActive, roles };
 }
 

@@ -29,71 +29,77 @@ import { broadcastToTenant } from '../../core/sse/events';
 import { RealtimeEvents } from '@app/schema/realtime-events';
 import { DomainError } from '../../core/errors';
 import { mfaStepUp } from '../../plugins/mfa-step-up';
+import { cacheService } from '../../core/cache';
 
-// 1. PUBLIC ROUTES (Plans, Add-ons, Prepaid Packs)
+const SAAS_CATALOG_TTL_SECONDS = 3600;
+
+// 1. PUBLIC ROUTES (Plans, Add-ons, Prepaid Packs — cached in Redis 1h)
 const publicSaasRoutes = new Elysia()
     /**
      * Get all active public plans with their features
      */
     .get('/plans', async (): Promise<SaasPlanItemType[]> => {
-        const plans = await adminDb
-            .select()
-            .from(saasPlans)
-            .where(eq(saasPlans.is_active, true))
-            .orderBy(asc(saasPlans.sort_order));
+        return cacheService.getOrSet('saas:catalog:plans:v1', async () => {
+            const [plans, featureMatrix] = await Promise.all([
+                adminDb
+                    .select()
+                    .from(saasPlans)
+                    .where(eq(saasPlans.is_active, true))
+                    .orderBy(asc(saasPlans.sort_order)),
+                adminDb
+                    .select({
+                        plan_id: saasPlanFeatures.plan_id,
+                        feature_code: saasPlanFeatures.feature_code,
+                        value_boolean: saasPlanFeatures.value_boolean,
+                        value_numeric: saasPlanFeatures.value_numeric,
+                        name: saasFeatures.name,
+                        category: saasFeatures.category,
+                        unit_label: saasFeatures.unit_label,
+                    })
+                    .from(saasPlanFeatures)
+                    .innerJoin(saasFeatures, eq(saasPlanFeatures.feature_code, saasFeatures.code)),
+            ]);
 
-        if (plans.length === 0) return [];
+            if (plans.length === 0) return [];
 
-        // Load plan features
-        const featureMatrix = await adminDb
-            .select({
-                plan_id: saasPlanFeatures.plan_id,
-                feature_code: saasPlanFeatures.feature_code,
-                value_boolean: saasPlanFeatures.value_boolean,
-                value_numeric: saasPlanFeatures.value_numeric,
-                name: saasFeatures.name,
-                category: saasFeatures.category,
-                unit_label: saasFeatures.unit_label,
-            })
-            .from(saasPlanFeatures)
-            .innerJoin(saasFeatures, eq(saasPlanFeatures.feature_code, saasFeatures.code));
+            const featuresByPlan = new Map<string, {
+                map: Record<string, boolean | number | string>;
+                details: { code: string; name: string; category: string; value: boolean | number | string; unit_label: string | null }[];
+            }>();
 
-        const featuresByPlan = new Map<string, {
-            map: Record<string, boolean | number | string>;
-            details: { code: string; name: string; category: string; value: boolean | number | string; unit_label: string | null }[];
-        }>();
-
-        for (const f of featureMatrix) {
-            if (!featuresByPlan.has(f.plan_id)) {
-                featuresByPlan.set(f.plan_id, { map: {}, details: [] });
+            for (const f of featureMatrix) {
+                let bucket = featuresByPlan.get(f.plan_id);
+                if (!bucket) {
+                    bucket = { map: {}, details: [] };
+                    featuresByPlan.set(f.plan_id, bucket);
+                }
+                const val = f.value_boolean !== null ? f.value_boolean : (f.value_numeric !== null ? f.value_numeric : true);
+                bucket.map[f.feature_code] = val;
+                bucket.details.push({
+                    code: f.feature_code,
+                    name: f.name,
+                    category: f.category,
+                    value: val,
+                    unit_label: f.unit_label,
+                });
             }
-            const bucket = featuresByPlan.get(f.plan_id)!;
-            const val = f.value_boolean !== null ? f.value_boolean : (f.value_numeric !== null ? f.value_numeric : true);
-            bucket.map[f.feature_code] = val;
-            bucket.details.push({
-                code: f.feature_code,
-                name: f.name,
-                category: f.category,
-                value: val,
-                unit_label: f.unit_label,
-            });
-        }
 
-        return plans.map(p => {
-            const feat = featuresByPlan.get(p.id) || { map: {}, details: [] };
-            return {
-                id: p.id,
-                name: p.name,
-                description: p.description,
-                interval: p.interval,
-                price_usd: p.price_usd,
-                annual_discount_percent: p.annual_discount_percent ?? 0,
-                is_popular: p.is_popular ?? false,
-                sort_order: p.sort_order ?? 0,
-                features: feat.map,
-                feature_details: feat.details,
-            };
-        });
+            return plans.map((p) => {
+                const feat = featuresByPlan.get(p.id) || { map: {}, details: [] };
+                return {
+                    id: p.id,
+                    name: p.name,
+                    description: p.description,
+                    interval: p.interval,
+                    price_usd: p.price_usd,
+                    annual_discount_percent: p.annual_discount_percent ?? 0,
+                    is_popular: p.is_popular ?? false,
+                    sort_order: p.sort_order ?? 0,
+                    features: feat.map,
+                    feature_details: feat.details,
+                };
+            });
+        }, SAAS_CATALOG_TTL_SECONDS);
     }, {
         response: SaasPlansResponseSchema,
     })
@@ -102,22 +108,24 @@ const publicSaasRoutes = new Elysia()
      * Get all active SaaS add-ons
      */
     .get('/addons', async (): Promise<SaasAddonItemType[]> => {
-        const addons = await adminDb
-            .select()
-            .from(saasAddons)
-            .where(eq(saasAddons.is_active, true))
-            .orderBy(asc(saasAddons.sort_order));
+        return cacheService.getOrSet('saas:catalog:addons:v1', async () => {
+            const addons = await adminDb
+                .select()
+                .from(saasAddons)
+                .where(eq(saasAddons.is_active, true))
+                .orderBy(asc(saasAddons.sort_order));
 
-        return addons.map(a => ({
-            id: a.id,
-            name: a.name,
-            description: a.description,
-            addon_type: a.addon_type,
-            billing_type: a.billing_type,
-            price_usd: a.price_usd,
-            quantity: a.quantity ?? 1,
-            unit_label: a.unit_label,
-        }));
+            return addons.map((a) => ({
+                id: a.id,
+                name: a.name,
+                description: a.description,
+                addon_type: a.addon_type,
+                billing_type: a.billing_type,
+                price_usd: a.price_usd,
+                quantity: a.quantity ?? 1,
+                unit_label: a.unit_label,
+            }));
+        }, SAAS_CATALOG_TTL_SECONDS);
     }, {
         response: SaasAddonsResponseSchema,
     })
@@ -126,20 +134,22 @@ const publicSaasRoutes = new Elysia()
      * Get all active prepaid SRI document packages
      */
     .get('/document-packs', async (): Promise<SaasDocumentPackItemType[]> => {
-        const packs = await adminDb
-            .select()
-            .from(saasDocumentPackages)
-            .where(eq(saasDocumentPackages.is_active, true))
-            .orderBy(asc(saasDocumentPackages.document_count));
+        return cacheService.getOrSet('saas:catalog:packs:v1', async () => {
+            const packs = await adminDb
+                .select()
+                .from(saasDocumentPackages)
+                .where(eq(saasDocumentPackages.is_active, true))
+                .orderBy(asc(saasDocumentPackages.document_count));
 
-        return packs.map(p => ({
-            id: p.id,
-            name: p.name,
-            document_count: p.document_count,
-            price_usd: p.price_usd,
-            unit_cost_usd: p.unit_cost_usd,
-            is_popular: p.is_popular ?? false,
-        }));
+            return packs.map((p) => ({
+                id: p.id,
+                name: p.name,
+                document_count: p.document_count,
+                price_usd: p.price_usd,
+                unit_cost_usd: p.unit_cost_usd,
+                is_popular: p.is_popular ?? false,
+            }));
+        }, SAAS_CATALOG_TTL_SECONDS);
     }, {
         response: SaasDocumentPacksResponseSchema,
     });
@@ -187,6 +197,6 @@ const protectedSaasRoutes = new Elysia()
         permission: { slug: 'companies.update', allowWhenBillingBlocked: true },
     });
 
-export const saasRoutes = new Elysia({ prefix: '/saas' })
+export const saasRoutes = new Elysia({ prefix: '/saas', tags: ['SaaS'] })
     .use(publicSaasRoutes)
     .use(protectedSaasRoutes);

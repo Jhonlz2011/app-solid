@@ -15,9 +15,9 @@
  * 5. Inserción en lotes (chunks de 500) con ON CONFLICT DO UPDATE para idempotencia total.
  */
 
-import zlib from 'zlib';
-import fs from 'fs';
-import path from 'path';
+import zlib from 'node:zlib';
+import fs from 'node:fs';
+import path from 'node:path';
 import { sql } from '@app/schema';
 import { referenceDb } from '../core/db';
 import {
@@ -386,7 +386,7 @@ export async function runTaxonomyImport() {
 }
 
 // Ejecución directa si se invoca desde CLI
-if ((import.meta as any).main) {
+if (import.meta.main) {
     runTaxonomyImport()
         .then(() => process.exit(0))
         .catch((err) => {

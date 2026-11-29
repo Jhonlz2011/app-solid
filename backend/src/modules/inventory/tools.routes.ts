@@ -9,7 +9,7 @@ import {
     IdParamSchema,
 } from '@app/schema/backend';
 
-export const toolLoansRoutes = new Elysia({ prefix: '/tool-loans' })
+export const toolLoansRoutes = new Elysia({ prefix: '/tool-loans', tags: ['Inventory'] })
     .use(tenantGuard)
     .use(rbac)
     .get(

@@ -3,8 +3,9 @@ import { getMe, updateProfile } from './profile.service';
 import { getActiveSessions, revokeSession } from '../auth/session.service';
 import { auth } from '../../config/better-auth';
 import { markMfaStepUp, mfaStepUp } from '../../plugins/mfa-step-up';
+import { invalidateUserSecurityFlagsCache } from '../../core/cache/auth-cache';
 import { adminDb } from '../../core/db';
-import { sessions, authUsers } from '@app/schema/tables';
+import { authUsers } from '@app/schema/tables';
 import { eq } from '@app/schema';
 import {
   UpdateProfileBodySchema,
@@ -28,11 +29,14 @@ function forwardSetCookies(headers: Headers | undefined, set: { headers: Record<
   }
 }
 
-export const profileRoutes = new Elysia({ prefix: '/profile' })
+export const profileRoutes = new Elysia({ prefix: '/profile', tags: ['Profile'] })
   .use(authGuard)
   .use(mfaStepUp)
-  .get('/me', async ({ currentUserId, currentCompanyId, currentSessionId }) => {
-    const user = await getMe(currentUserId, currentCompanyId);
+  .get('/me', async ({ currentUserId, currentCompanyId, currentSessionId, currentRoles, currentPermissions }) => {
+    const user = await getMe(currentUserId, currentCompanyId, {
+      roles: currentRoles,
+      permissions: currentPermissions,
+    });
     return { ...user, sessionId: currentSessionId };
   }, {
     response: ProfileResponseSchema,
@@ -67,19 +71,9 @@ export const profileRoutes = new Elysia({ prefix: '/profile' })
     });
     forwardSetCookies(result.headers, set);
 
-    let stepUpSessionId = currentSessionId;
-    const responseToken = (result.response as { token?: string } | undefined)?.token;
-    if (responseToken) {
-      const [rotatedSession] = await adminDb
-        .select({ id: sessions.id })
-        .from(sessions)
-        .where(eq(sessions.token, responseToken))
-        .limit(1);
-      if (rotatedSession?.id) {
-        stepUpSessionId = rotatedSession.id;
-      }
-    }
-    await markMfaStepUp(stepUpSessionId);
+    // Better Auth hooks.after already records markMfaStepUp for rotated sessions;
+    // ensure the current session is also marked in case the token was not rotated.
+    await markMfaStepUp(currentSessionId);
     return { success: true };
   }, {
     body: MfaVerifyBodySchema,
@@ -100,6 +94,7 @@ export const profileRoutes = new Elysia({ prefix: '/profile' })
       .update(authUsers)
       .set({ must_change_password: false, updatedAt: new Date() })
       .where(eq(authUsers.id, String(currentUserId)));
+    await invalidateUserSecurityFlagsCache(String(currentUserId));
     return { success: true };
   }, {
     body: ChangePasswordBodySchema,

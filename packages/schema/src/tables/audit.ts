@@ -2,7 +2,6 @@ import {
   pgTable, timestamp, jsonb, index, varchar, uuid, pgEnum, customType, integer, text, primaryKey, pgPolicy
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
-import { v7 as uuidv7 } from 'uuid'; // Generación de UUIDv7 en Bun
 import { authUsers } from './auth';
 import { companies } from './config';
 
@@ -16,7 +15,7 @@ const inet = customType<{ data: string }>({
 
 export const auditLogs = pgTable("audit_logs", {
     // Generación descentralizada cronológica. Rápida y sin fragmentar el índice.
-    id: uuid("id").$defaultFn(() => uuidv7()).notNull(),    // Identificadores Polimórficos
+    id: uuid("id").$defaultFn(() => Bun.randomUUIDv7()).notNull(),    // Identificadores Polimórficos
     company_id: integer("company_id").references(() => companies.id),
     tableName: varchar("table_name", { length: 64 }).notNull(),
     recordId: varchar("record_id", { length: 128 }).notNull(),

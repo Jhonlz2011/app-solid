@@ -27,7 +27,7 @@
   "dependencies": {
     "@app/schema": "workspace:*",
     "@ark-ui/solid": "^5.37.1",
-    "@elysiajs/eden": "^1.4.6",
+    "@elysiajs/eden": "^1.4.9",
     "@kobalte/core": "^0.13.13",
     "@msgpack/msgpack": "^3.1.2",
     "@tailwindcss/vite": "^4.1.17",
@@ -41,7 +41,7 @@
     "@tanstack/valibot-form-adapter": "^0.42.1",
     "@thisbeyond/solid-dnd": "^0.7.5",
     "@types/ua-parser-js": "^0.7.39",
-    "better-auth": "^1.7.27",
+    "better-auth": "^1.7.29",
     "clsx": "^2.1.1",
     "idb-keyval": "^6.2.1",
     "quill": "^2.0.3",

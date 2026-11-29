@@ -28,9 +28,8 @@ import {
     IdParamSchema,
     SuccessResponseSchema,
 } from '@app/schema/backend';
-import { getIpAndUserAgent } from '../../plugins/ip';
 
-export const categoryRoutes = new Elysia({ prefix: '/categories' })
+export const categoryRoutes = new Elysia({ prefix: '/categories', tags: ['Categories'] })
     .use(tenantGuard)
     .use(rbac)
     // ─── LIST CATEGORIES (flat or tree) ───────────────────────────
@@ -47,12 +46,11 @@ export const categoryRoutes = new Elysia({ prefix: '/categories' })
     // ─── BULK & STATIC ROUTES (BEFORE /:id to prevent route shadowing) ───
     .delete(
         '/bulk',
-        async ({ body, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ body, headers, currentUserId, currentCompanyId, clientIp }) => {
             return bulkDeactivateCategories(
                 body.ids,
                 currentCompanyId,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -62,12 +60,11 @@ export const categoryRoutes = new Elysia({ prefix: '/categories' })
     )
     .patch(
         '/bulk/restore',
-        async ({ body, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ body, headers, currentUserId, currentCompanyId, clientIp }) => {
             return bulkRestoreCategories(
                 body.ids,
                 currentCompanyId,
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -144,13 +141,12 @@ export const categoryRoutes = new Elysia({ prefix: '/categories' })
     )
     .patch(
         '/:id/deactivate',
-        async ({ params, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ params, headers, currentUserId, currentCompanyId, clientIp }) => {
             return deactivateCategory(
                 params.id,
                 currentCompanyId,
                 headers['x-client-id'],
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {
@@ -160,13 +156,12 @@ export const categoryRoutes = new Elysia({ prefix: '/categories' })
     )
     .patch(
         '/:id/restore',
-        async ({ params, headers, currentUserId, currentCompanyId, request }) => {
-            const { ipAddress } = getIpAndUserAgent(request);
+        async ({ params, headers, currentUserId, currentCompanyId, clientIp }) => {
             return restoreCategory(
                 params.id,
                 currentCompanyId,
                 headers['x-client-id'],
-                { userId: currentUserId, ipAddress, clientId: headers['x-client-id'] }
+                { userId: currentUserId, ipAddress: clientIp, clientId: headers['x-client-id'] }
             );
         },
         {

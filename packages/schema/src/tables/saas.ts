@@ -1,6 +1,5 @@
 import { text, integer, boolean, timestamp, numeric, uuid, primaryKey, index, unique, check } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
-import { v7 as uuidv7 } from 'uuid';
 import { pgTableV2, TZ, tenantPolicy } from '../utils';
 import { companies } from './config';
 import type { SaasAddonStatus, SaasDocumentPackStatus, SaasPaymentMethodType, SaasPlanInterval, SaasSubscriptionStatus } from '../enums';
@@ -107,7 +106,7 @@ export const saasDocumentPackages = pgTableV2("saas_document_packages", {
  * Suscripción Actual del Tenant
  */
 export const saasTenantSubscriptions = pgTableV2("saas_tenant_subscriptions", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     company_id: integer("company_id").references(() => companies.id, { onDelete: 'cascade' }).notNull().unique(),
     plan_id: text("plan_id").references(() => saasPlans.id).notNull(),
     // Callers must choose ACTIVE/TRIAL/PENDING_PAYMENT explicitly; no implicit paid activation.
@@ -131,7 +130,7 @@ export const saasTenantSubscriptions = pgTableV2("saas_tenant_subscriptions", {
  * Add-ons Contratados por el Tenant (Cajas POS extra, Asientos extra, Espacio)
  */
 export const saasTenantAddons = pgTableV2("saas_tenant_addons", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     company_id: integer("company_id").references(() => companies.id, { onDelete: 'cascade' }).notNull(),
     addon_id: text("addon_id").references(() => saasAddons.id).notNull(),
     quantity: integer("quantity").default(1).notNull(),
@@ -148,7 +147,7 @@ export const saasTenantAddons = pgTableV2("saas_tenant_addons", {
  * Bolsas de Comprobantes Prepago Compradas por el Tenant
  */
 export const saasTenantDocumentPacks = pgTableV2("saas_tenant_document_packs", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     company_id: integer("company_id").references(() => companies.id, { onDelete: 'cascade' }).notNull(),
     package_id: text("package_id").references(() => saasDocumentPackages.id).notNull(),
     total_credits: integer("total_credits").notNull(),
@@ -168,7 +167,7 @@ export const saasTenantDocumentPacks = pgTableV2("saas_tenant_document_packs", {
  * Métricas de Consumo del Periodo Actual (Comprobantes emitidos, almacenamiento)
  */
 export const saasTenantUsage = pgTableV2("saas_tenant_usage", {
-    id: uuid("id").primaryKey().$defaultFn(() => uuidv7()),
+    id: uuid("id").primaryKey().$defaultFn(() => Bun.randomUUIDv7()),
     company_id: integer("company_id").references(() => companies.id, { onDelete: 'cascade' }).notNull(),
     period_key: text("period_key").notNull(), // '2026-09' (mensual) o '2026' (anual para Freemium)
     sri_documents_used: integer("sri_documents_used").default(0).notNull(),

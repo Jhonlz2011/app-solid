@@ -7,7 +7,7 @@ import {
     TaxonomyAttributeResponseSchema,
 } from '@app/schema/backend';
 
-export const taxonomyRoutes = new Elysia({ prefix: '/references/taxonomy' })
+export const taxonomyRoutes = new Elysia({ prefix: '/references/taxonomy', tags: ['References'] })
     .use(authGuard)
     .get(
         '/categories',
