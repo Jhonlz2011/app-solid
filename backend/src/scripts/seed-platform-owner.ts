@@ -177,7 +177,8 @@ async function main() {
       })
       .returning();
 
-    // E. Set RLS context for tenant-scoped seed inserts
+    // E. Link denormalized user.company_id & set RLS context for tenant-scoped seed inserts
+    await tx.update(user).set({ company_id: company.id }).where(eq(user.id, userId));
     await tx.execute(sql`SELECT set_config('app.current_company_id', ${company.id.toString()}, true)`);
 
     // F. Default SRI establishment + Consumidor Final + Owner Entity
@@ -226,8 +227,10 @@ async function main() {
     });
 
     // H. Seed ALL RBAC permissions (superadmin, priority 100) + Infinite Perpetual Subscription + UOMs/Warehouse
+    // Note: payment_method_type MUST be null (not 'FREE') for plan_id <> 'free' per CHECK constraint
+    // `saas_tenant_subscriptions_plan_payment_check`.
     await seedCompanyRBAC(tx, company.id, userId, 'platform_unlimited');
-    await seedCompanySubscription(tx, company.id, 'platform_unlimited', 'ACTIVE', 'FREE', null);
+    await seedCompanySubscription(tx, company.id, 'platform_unlimited', 'ACTIVE', null, null);
     await seedCompanyUOMs(tx, company.id);
     await seedCompanyVirtualLocations(tx, company.id);
     await seedCompanyWarehouse(tx, company.id, mainAddress, ownerEntity.id);
@@ -243,9 +246,22 @@ async function main() {
   console.log(`   Acceso:        https://${created.slug}.zelys.app/login o https://in.zelys.app/login`);
 }
 
+function formatErrorWithCause(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const parts = [err.message];
+  let current: unknown = (err as { cause?: unknown }).cause;
+  for (let depth = 0; depth < 6 && current && typeof current === 'object'; depth++) {
+    const pg = current as { code?: string; constraint_name?: string; detail?: string; message?: string; cause?: unknown };
+    const meta = [pg.code, pg.constraint_name, pg.message, pg.detail].filter(Boolean).join(' | ');
+    if (meta) parts.push(`↳ ${meta}`);
+    current = pg.cause;
+  }
+  return parts.join('\n   ');
+}
+
 main()
   .catch((err) => {
-    console.error('❌ Error creando usuario propietario maestro:', err instanceof Error ? err.message : err);
+    console.error('❌ Error creando usuario propietario maestro:', formatErrorWithCause(err));
     process.exitCode = 1;
   })
   .finally(async () => {
