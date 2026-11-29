@@ -13,6 +13,15 @@ import {
   assertCallerContextCanManageRole,
   getEffectiveRolePriority,
 } from '../src/modules/rbac/rbac.permission.service';
+import {
+  canCreatePosRegister,
+  canCreateUser,
+  canEmitSriDocument,
+  canUploadFile,
+} from '../src/modules/saas/entitlements.service';
+import { cacheService } from '../src/core/cache';
+import { ALL_SAAS_PLAN_IDS, SAAS_PLAN_IDS } from '@app/schema/enums';
+import { SAAS_PLANS } from '../src/seeds/saas-seed-data';
 
 describe('Better Auth surface hardening (blocked sign-up & organization mutations)', () => {
   function mockBetterAuthRedis() {
@@ -506,6 +515,92 @@ describe('Elysia rootApp vs Better Auth GET routing & internal SPA guard', () =>
       getSpy.mockRestore();
       setSpy.mockRestore();
       sendSpy.mockRestore();
+    }
+  });
+
+  it('blocks OAuth sign-up (requestSignUp / newUserCallbackURL) from tenant subdomains while allowing global portal', async () => {
+    const store = new Map<string, string>();
+    const getSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => store.get(key) ?? null) as typeof redis.get);
+    const setSpy = spyOn(redis, 'set').mockImplementation((async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }) as typeof redis.set);
+    const sendSpy = spyOn(redis, 'send').mockImplementation((async (cmd: string) => {
+      if (cmd === 'EVAL') return 1;
+      return 'OK';
+    }) as typeof redis.send);
+
+    try {
+      const tenantSignUpRes = await rootApp.handle(
+        new Request('https://api.zelys.app/api/auth/sign-in/social', {
+          method: 'POST',
+          headers: {
+            host: 'api.zelys.app',
+            origin: 'https://acme.zelys.app',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            provider: 'google',
+            callbackURL: 'https://acme.zelys.app/login?session=true',
+            newUserCallbackURL: 'https://acme.zelys.app/register?session=true',
+            requestSignUp: true,
+          }),
+        }),
+      );
+
+      expect(tenantSignUpRes.status).toBe(403);
+      const body = await tenantSignUpRes.json();
+      expect(body.code).toBe('SIGNUP_DISABLED');
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+      sendSpy.mockRestore();
+    }
+  });
+
+  it('keeps platform_unlimited hidden from public plans and treats -1 as unlimited across all entitlement checks', async () => {
+    expect((SAAS_PLAN_IDS as readonly string[]).includes('platform_unlimited')).toBe(false);
+    expect((ALL_SAAS_PLAN_IDS as readonly string[]).includes('platform_unlimited')).toBe(true);
+    const hiddenPlan = SAAS_PLANS.find((p) => p.id === 'platform_unlimited');
+    expect(hiddenPlan).toBeDefined();
+    expect(hiddenPlan?.isActive).toBe(false);
+
+    const cacheSpy = spyOn(cacheService, 'get').mockResolvedValue({
+      companyId: 999,
+      planId: 'platform_unlimited',
+      planName: 'Plan Maestro Ilimitado (Interno)',
+      planInterval: 'YEARLY',
+      status: 'ACTIVE',
+      currentPeriodStart: new Date().toISOString(),
+      currentPeriodEnd: null,
+      gracePeriodEndsAt: null,
+      features: { 'modules.pos': true, 'modules.manufacturing': true },
+      sriDocumentsLimit: -1,
+      sriInterval: 'MONTHLY',
+      maxUsers: -1,
+      hasFreeAccountantSeat: true,
+      maxPosRegisters: -1,
+      maxStorageGb: -1,
+    } as any);
+
+    try {
+      const [userRes, posRes, storageRes, sriRes] = await Promise.all([
+        canCreateUser(999, 500),
+        canCreatePosRegister(999, 100),
+        canUploadFile(999, 100 * 1024 * 1024 * 1024, 50 * 1024 * 1024),
+        canEmitSriDocument(999, 99_999),
+      ]);
+
+      expect(userRes.allowed).toBe(true);
+      expect(userRes.limit).toBe(-1);
+      expect(posRes.allowed).toBe(true);
+      expect(posRes.limit).toBe(-1);
+      expect(storageRes.allowed).toBe(true);
+      expect(storageRes.limit).toBe(-1);
+      expect(sriRes.allowed).toBe(true);
+      expect(sriRes.limit).toBe(-1);
+    } finally {
+      cacheSpy.mockRestore();
     }
   });
 });

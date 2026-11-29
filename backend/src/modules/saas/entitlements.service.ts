@@ -17,8 +17,9 @@ import {
     authRolePermissions,
 } from '@app/schema/tables';
 import {
-    SAAS_PLAN_IDS,
+    ALL_SAAS_PLAN_IDS,
     SYSTEM_ROLES,
+    type AnySaasPlanId,
     type RbacModule,
     type SaasPaymentMethodType,
     type SaasPlanId,
@@ -39,7 +40,7 @@ import { PERMISSIONS, ROLE_PERMISSIONS } from '../../seeds/seed-data';
 
 export interface TenantEntitlements {
     companyId: number;
-    planId: SaasPlanId;
+    planId: AnySaasPlanId;
     planName: string;
     planInterval: 'MONTHLY' | 'YEARLY' | 'ONE_TIME';
     status: SaasSubscriptionStatus;
@@ -212,8 +213,8 @@ export async function getTenantEntitlements(companyId: number): Promise<TenantEn
         .limit(1);
 
     const requestedPlanId = subscription?.plan_id;
-    const planId: SaasPlanId = requestedPlanId && SAAS_PLAN_IDS.includes(requestedPlanId as SaasPlanId)
-        ? requestedPlanId as SaasPlanId
+    const planId: AnySaasPlanId = requestedPlanId && ALL_SAAS_PLAN_IDS.includes(requestedPlanId as AnySaasPlanId)
+        ? requestedPlanId as AnySaasPlanId
         : 'free';
     const rawStatus = (subscription?.status as SaasSubscriptionStatus) || 'ACTIVE';
     const subStatus = resolveEffectiveSubscriptionStatus(
@@ -297,6 +298,14 @@ export async function getTenantEntitlements(companyId: number): Promise<TenantEn
             features['sri_documents_monthly'] = -1;
             features['max_storage_mb'] = 5120;
             features['max_pos_registers'] = 3;
+        } else if (planId === 'platform_unlimited') {
+            features['max_companies'] = -1;
+            features['max_establishments'] = -1;
+            features['max_users'] = -1;
+            features['free_accountant_seat'] = true;
+            features['sri_documents_monthly'] = -1;
+            features['max_storage_mb'] = -1;
+            features['max_pos_registers'] = -1;
         } else if (planId.startsWith('enterprise')) {
             features['max_users'] = 15;
             features['free_accountant_seat'] = true;
@@ -323,16 +332,16 @@ export async function getTenantEntitlements(companyId: number): Promise<TenantEn
 
     const prepagoCredits = docPacks.reduce((acc, p) => acc + (p.remaining || 0), 0);
 
-    // 6. Consolidar límites
+    // 6. Consolidar límites (-1 indica ILIMITADO en cualquier cuota numérica)
     const baseUsers = Number(features['max_users'] ?? 1);
-    const totalMaxUsers = baseUsers + extraUsers;
+    const totalMaxUsers = baseUsers === -1 ? -1 : baseUsers + extraUsers;
     const hasAccountantSeat = Boolean(features['free_accountant_seat'] ?? false);
 
     const basePos = features['modules.pos'] ? Number(features['max_pos_registers'] ?? 1) : 0;
-    const totalMaxPos = basePos + extraPosRegisters;
+    const totalMaxPos = basePos === -1 ? -1 : basePos + extraPosRegisters;
 
     const baseStorageMb = Number(features['max_storage_mb'] ?? 150);
-    const totalStorageGb = (baseStorageMb / 1024) + extraStorageGb;
+    const totalStorageGb = baseStorageMb === -1 ? -1 : (baseStorageMb / 1024) + extraStorageGb;
 
     // SRI: Determinar intervalo y límite correcto
     const sriMonthly = Number(features['sri_documents_monthly'] ?? 0);
@@ -471,6 +480,11 @@ export async function canCreateUser(
         return { allowed: true, limit: ent.maxUsers, current: currentActiveUsersCount };
     }
 
+    // Plan con usuarios ilimitados (-1)
+    if (ent.maxUsers === -1) {
+        return { allowed: true, limit: -1, current: currentActiveUsersCount, remaining: -1 };
+    }
+
     if (currentActiveUsersCount >= ent.maxUsers) {
         return {
             allowed: false,
@@ -506,6 +520,11 @@ export async function canCreatePosRegister(
             allowed: false,
             reason: 'El módulo Punto de Venta (POS) no está habilitado en tu plan actual.',
         };
+    }
+
+    // Plan con cajas POS ilimitadas (-1)
+    if (ent.maxPosRegisters === -1) {
+        return { allowed: true, limit: -1, current: currentRegistersCount, remaining: -1 };
     }
 
     if (currentRegistersCount >= ent.maxPosRegisters) {
@@ -573,6 +592,11 @@ export async function canUploadFile(
     if (!hasUsableSubscription(ent)) {
         return { allowed: false, reason: 'La suscripción de la empresa no está activa.' };
     }
+    // Plan con almacenamiento ilimitado (-1)
+    if (ent.maxStorageGb === -1) {
+        return { allowed: true, limit: -1, current: currentStorageBytes, remaining: -1 };
+    }
+
     const maxBytes = ent.maxStorageGb * 1024 * 1024 * 1024;
 
     if (currentStorageBytes + newFileBytes > maxBytes) {

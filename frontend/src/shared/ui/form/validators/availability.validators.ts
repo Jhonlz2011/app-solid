@@ -57,12 +57,48 @@ const handleAvailabilityError = (err: unknown, signal: AbortSignal): string | un
     return undefined;
 };
 
+const AVAILABILITY_CACHE_TTL_MS = 60_000;
+const AVAILABILITY_TIMEOUT_MS = 5_000;
+
+interface CachedValidationResult {
+    value: string;
+    error: string | undefined;
+    expiresAt: number;
+}
+
+/**
+ * Links TanStack Form's AbortSignal with a 5s network timeout so a stalled
+ * availability check can never leave the form stuck in `isValidating = true`.
+ */
+function withTimeoutSignal(parentSignal: AbortSignal, timeoutMs = AVAILABILITY_TIMEOUT_MS): {
+    signal: AbortSignal;
+    cleanup: () => void;
+} {
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    if (parentSignal.aborted) {
+        controller.abort();
+    } else {
+        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return {
+        signal: controller.signal,
+        cleanup: () => {
+            clearTimeout(timer);
+            parentSignal.removeEventListener('abort', onParentAbort);
+        },
+    };
+}
+
 /**
  * Validates username availability via Better-Auth client.
- * Uses Valibot safeParse pre-flight check to prevent unnecessary network calls.
- * Respects currentValue exemption (e.g. profile editing).
+ * Memoizes the last verified value (60s TTL) so TanStack Form `handleSubmit()`
+ * never re-triggers redundant HTTP requests or loading glitches on already-verified fields.
  */
 export const createUsernameAvailabilityValidator = (options?: AvailabilityValidatorOptions) => {
+    let lastChecked: CachedValidationResult | null = null;
+
     return async ({ value, signal }: { value: unknown; signal: AbortSignal }): Promise<string | undefined> => {
         if (!resolveBoolean(options?.enabled)) return undefined;
 
@@ -80,11 +116,17 @@ export const createUsernameAvailabilityValidator = (options?: AvailabilityValida
             return undefined;
         }
 
-        // 3. Network availability check
+        // 3. Return memoized result immediately (0ms, no spinner glitch on form submit)
+        if (lastChecked && lastChecked.value === val && Date.now() < lastChecked.expiresAt) {
+            return lastChecked.error;
+        }
+
+        // 4. Network availability check with 5s timeout guard
+        const { signal: reqSignal, cleanup } = withTimeoutSignal(signal);
         try {
             const res = await authClient.isUsernameAvailable(
                 { username: val },
-                { signal }
+                { signal: reqSignal }
             );
             if (signal.aborted) return undefined;
             if (res.error) {
@@ -93,21 +135,26 @@ export const createUsernameAvailabilityValidator = (options?: AvailabilityValida
                 }
                 return undefined;
             }
-            if (res.data && !res.data.available) {
-                return options?.customMessage || 'El nombre de usuario ya está en uso';
-            }
-            return undefined;
+            const errorMsg = res.data && !res.data.available
+                ? (options?.customMessage || 'El nombre de usuario ya está en uso')
+                : undefined;
+            lastChecked = { value: val, error: errorMsg, expiresAt: Date.now() + AVAILABILITY_CACHE_TTL_MS };
+            return errorMsg;
         } catch (err: unknown) {
-            return handleAvailabilityError(err, signal);
+            return handleAvailabilityError(err, reqSignal);
+        } finally {
+            cleanup();
         }
     };
 };
 
 /**
  * Validates email availability via tenant check endpoint.
- * Uses Valibot safeParse pre-flight check to prevent unnecessary network calls.
+ * Memoizes verified results (60s TTL) so form submission never re-fetches verified emails.
  */
 export const createEmailAvailabilityValidator = (options?: AvailabilityValidatorOptions) => {
+    let lastChecked: CachedValidationResult | null = null;
+
     return async ({ value, signal }: { value: unknown; signal: AbortSignal }): Promise<string | undefined> => {
         if (!resolveBoolean(options?.enabled)) return undefined;
 
@@ -125,25 +172,36 @@ export const createEmailAvailabilityValidator = (options?: AvailabilityValidator
             return undefined;
         }
 
-        // 3. Network availability check
+        // 3. Return memoized result immediately (0ms, no spinner glitch on form submit)
+        if (lastChecked && lastChecked.value === val && Date.now() < lastChecked.expiresAt) {
+            return lastChecked.error;
+        }
+
+        // 4. Network availability check with 5s timeout guard
+        const { signal: reqSignal, cleanup } = withTimeoutSignal(signal);
         try {
-            const res = await authApi.checkEmail(val, signal);
+            const res = await authApi.checkEmail(val, reqSignal);
             if (signal.aborted) return undefined;
-            if (!res.available) {
-                return options?.customMessage || 'El correo electrónico ya está registrado';
-            }
-            return undefined;
+            const errorMsg = !res.available
+                ? (options?.customMessage || 'El correo electrónico ya está registrado')
+                : undefined;
+            lastChecked = { value: val, error: errorMsg, expiresAt: Date.now() + AVAILABILITY_CACHE_TTL_MS };
+            return errorMsg;
         } catch (err) {
-            return handleAvailabilityError(err, signal);
+            return handleAvailabilityError(err, reqSignal);
+        } finally {
+            cleanup();
         }
     };
 };
 
 /**
  * Validates subdomain (slug) availability via tenant check endpoint.
- * Uses Valibot safeParse pre-flight check to prevent unnecessary network calls.
+ * Memoizes verified results (60s TTL) so Step 2 submission never re-fetches verified slugs.
  */
 export const createSlugAvailabilityValidator = (options?: AvailabilityValidatorOptions) => {
+    let lastChecked: CachedValidationResult | null = null;
+
     return async ({ value, signal }: { value: unknown; signal: AbortSignal }): Promise<string | undefined> => {
         if (!resolveBoolean(options?.enabled)) return undefined;
 
@@ -161,16 +219,25 @@ export const createSlugAvailabilityValidator = (options?: AvailabilityValidatorO
             return undefined;
         }
 
-        // 3. Network availability check
+        // 3. Return memoized result immediately
+        if (lastChecked && lastChecked.value === val && Date.now() < lastChecked.expiresAt) {
+            return lastChecked.error;
+        }
+
+        // 4. Network availability check with 5s timeout guard
+        const { signal: reqSignal, cleanup } = withTimeoutSignal(signal);
         try {
-            const res = await authApi.checkSlug(val, signal);
+            const res = await authApi.checkSlug(val, reqSignal);
             if (signal.aborted) return undefined;
-            if (!res.available) {
-                return options?.customMessage || 'El subdominio ya está en uso';
-            }
-            return undefined;
+            const errorMsg = !res.available
+                ? (options?.customMessage || 'El subdominio ya está en uso')
+                : undefined;
+            lastChecked = { value: val, error: errorMsg, expiresAt: Date.now() + AVAILABILITY_CACHE_TTL_MS };
+            return errorMsg;
         } catch (err) {
-            return handleAvailabilityError(err, signal);
+            return handleAvailabilityError(err, reqSignal);
+        } finally {
+            cleanup();
         }
     };
 };
@@ -179,8 +246,11 @@ export const createSlugAvailabilityValidator = (options?: AvailabilityValidatorO
  * Validates RUC (13 numeric digits) availability via tenant check/lookup endpoint.
  * When `onSriMatch` is provided, calls `/api/tenants/lookup-ruc/:ruc` in a single request
  * to validate availability AND auto-fill public SRI data gracefully.
+ * Memoizes verified results (60s TTL) to eliminate re-validation glitches on step submit.
  */
 export const createRucAvailabilityValidator = (options?: RucAvailabilityValidatorOptions) => {
+    let lastChecked: CachedValidationResult | null = null;
+
     return async ({ value, signal }: { value: unknown; signal: AbortSignal }): Promise<string | undefined> => {
         if (!resolveBoolean(options?.enabled)) return undefined;
 
@@ -198,28 +268,40 @@ export const createRucAvailabilityValidator = (options?: RucAvailabilityValidato
             return undefined;
         }
 
-        // 3. Network availability (+ optional SRI lookup in the same request)
+        // 3. Return memoized result immediately
+        if (lastChecked && lastChecked.value === val && Date.now() < lastChecked.expiresAt) {
+            return lastChecked.error;
+        }
+
+        // 4. Network availability (+ optional SRI lookup in the same request) with 5s timeout guard
+        const { signal: reqSignal, cleanup } = withTimeoutSignal(signal);
         try {
             if (options?.onSriMatch) {
-                const res = await authApi.lookupRuc(val, signal);
+                const res = await authApi.lookupRuc(val, reqSignal);
                 if (signal.aborted) return undefined;
                 options.onAvailabilityResult?.(res.available, val);
-                if (!res.available) {
-                    return options.customMessage || 'El RUC ya está registrado';
+                const errorMsg = !res.available
+                    ? (options.customMessage || 'El RUC ya está registrado')
+                    : undefined;
+                lastChecked = { value: val, error: errorMsg, expiresAt: Date.now() + AVAILABILITY_CACHE_TTL_MS };
+                if (!errorMsg) {
+                    options.onSriMatch(res.sri ?? null, val);
                 }
-                options.onSriMatch(res.sri ?? null, val);
-                return undefined;
+                return errorMsg;
             }
 
-            const res = await authApi.checkRuc(val, signal);
+            const res = await authApi.checkRuc(val, reqSignal);
             if (signal.aborted) return undefined;
             options?.onAvailabilityResult?.(res.available, val);
-            if (!res.available) {
-                return options?.customMessage || 'El RUC ya está registrado';
-            }
-            return undefined;
+            const errorMsg = !res.available
+                ? (options?.customMessage || 'El RUC ya está registrado')
+                : undefined;
+            lastChecked = { value: val, error: errorMsg, expiresAt: Date.now() + AVAILABILITY_CACHE_TTL_MS };
+            return errorMsg;
         } catch (err) {
-            return handleAvailabilityError(err, signal);
+            return handleAvailabilityError(err, reqSignal);
+        } finally {
+            cleanup();
         }
     };
 };

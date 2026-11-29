@@ -15,7 +15,7 @@
 // 1. TIPOS Y ESTRUCTURAS DE DATOS SAAS
 // ============================================================================
 
-import type { SaasPlanId, SaasPlanInterval } from '@app/schema/enums';
+import type { AnySaasPlanId, SaasPlanId, SaasPlanInterval } from '@app/schema/enums';
 
 export type BillingInterval = SaasPlanInterval;
 export type FeatureValueType = 'BOOLEAN' | 'NUMERIC';
@@ -33,7 +33,7 @@ export interface SaasFeatureDef {
 }
 
 export interface SaasPlanDef {
-    id: SaasPlanId;
+    id: AnySaasPlanId;
     name: string;
     description: string;
     interval: BillingInterval;
@@ -41,11 +41,12 @@ export interface SaasPlanDef {
     annualDiscountPercent?: number;
     trialDays: number;
     isPopular?: boolean;
+    isActive?: boolean;
     sortOrder: number;
 }
 
 export interface SaasPlanFeatureDef {
-    planId: SaasPlanId;
+    planId: AnySaasPlanId;
     featureCode: string;
     valueBoolean?: boolean;
     valueNumeric?: number; // -1 indica ILIMITADO
@@ -425,6 +426,18 @@ export const SAAS_PLANS: SaasPlanDef[] = [
         trialDays: 14,
         sortOrder: 7,
     },
+
+    // --- 3.5 Plan Interno de Plataforma (OCULTO — isActive: false, nunca seleccionable públicamente) ---
+    {
+        id: 'platform_unlimited',
+        name: 'Plan Maestro Ilimitado (Interno)',
+        description: 'Plan interno exclusivo para la organización maestra del propietario de plataforma. Todos los módulos y cuotas ilimitadas.',
+        interval: 'YEARLY',
+        priceUsd: 0.00,
+        trialDays: 0,
+        isActive: false,
+        sortOrder: 999,
+    },
 ];
 
 // ============================================================================
@@ -557,6 +570,36 @@ export const SAAS_PLAN_FEATURES: SaasPlanFeatureDef[] = [
         { planId, featureCode: 'modules.tools', valueBoolean: true },
         { planId, featureCode: 'modules.crm', valueBoolean: true },
     ]),
+
+    // -------------------------------------------------------------
+    // PLAN MAESTRO ILIMITADO (INTERNO — is_active: false):
+    // Todos los módulos habilitados y -1 (ilimitado) en todas las cuotas
+    // -------------------------------------------------------------
+    { planId: 'platform_unlimited', featureCode: 'max_companies', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'max_establishments', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'max_users', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'free_accountant_seat', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'sri_documents_monthly', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'max_storage_mb', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'max_warehouses', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'max_pos_registers', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'max_products', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'max_price_lists', valueNumeric: -1 },
+    { planId: 'platform_unlimited', featureCode: 'audit_retention_days', valueNumeric: 3650 },
+    { planId: 'platform_unlimited', featureCode: 'modules.invoicing_sri', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.retentions', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.remission_guides', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.pos', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.manufacturing', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.accounting', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.sri_received_sync', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.hr_payroll', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'integrations.whatsapp', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'integrations.custom_smtp', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.custom_domain', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.api_access', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.tools', valueBoolean: true },
+    { planId: 'platform_unlimited', featureCode: 'modules.crm', valueBoolean: true },
 ];
 
 // ============================================================================

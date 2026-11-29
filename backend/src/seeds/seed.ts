@@ -1,6 +1,6 @@
 // Run with: bun run db:seed
 import { isNull, sql } from '@app/schema';
-import { SAAS_PLAN_IDS } from '@app/schema/enums';
+import { ALL_SAAS_PLAN_IDS } from '@app/schema/enums';
 import {
     authMenuItems,
     authPermissions,
@@ -46,7 +46,7 @@ function validateCatalogDefinitions(): void {
     if (planIds.size !== SAAS_PLANS.length) throw new Error('Duplicate plan id in SaaS seed catalog');
 
     for (const plan of SAAS_PLANS) {
-        if (!(SAAS_PLAN_IDS as readonly string[]).includes(plan.id)) {
+        if (!(ALL_SAAS_PLAN_IDS as readonly string[]).includes(plan.id)) {
             throw new Error(`Unknown SaaS plan id in seed catalog: ${plan.id}`);
         }
     }
@@ -92,7 +92,7 @@ async function seedSaasCatalogs(tx: Tx): Promise<void> {
         trial_days: plan.trialDays,
         is_popular: plan.isPopular ?? false,
         sort_order: plan.sortOrder,
-        is_active: true,
+        is_active: plan.isActive ?? true,
         updated_at: now,
     }))).onConflictDoUpdate({
         target: saasPlans.id,
@@ -105,6 +105,7 @@ async function seedSaasCatalogs(tx: Tx): Promise<void> {
             trial_days: sql`excluded.trial_days`,
             is_popular: sql`excluded.is_popular`,
             sort_order: sql`excluded.sort_order`,
+            is_active: sql`excluded.is_active`,
             updated_at: now,
         },
     });

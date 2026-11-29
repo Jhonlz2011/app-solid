@@ -51,8 +51,8 @@ const AuthLayout: ParentComponent = () => {
                 </div>
             </Show>
 
-            {/* Main content — expands smoothly when a child step sets data-wide-step */}
-            <div class="w-full max-w-xl has-[[data-wide-step]]:max-w-5xl px-4 sm:px-8 py-8 relative z-10 transition-[max-width] duration-300 ease-out">
+            {/* Main content — expands smoothly for medium registration forms or wide plan grids */}
+            <div class="w-full max-w-xl has-[[data-medium-step]]:max-w-2xl has-[[data-wide-step]]:max-w-5xl px-4 sm:px-8 py-8 relative z-10 transition-[max-width] duration-300 ease-out">
                 <Outlet />
             </div>
 

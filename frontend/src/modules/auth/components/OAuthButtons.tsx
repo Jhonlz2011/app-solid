@@ -9,6 +9,8 @@ interface OAuthButtonsProps {
   redirectPath?: string;
   class?: string;
   mode?: 'login' | 'register';
+  /** When true in login mode (global portal in.zelys.app only), allows automatic sign-up redirecting new users to /register. */
+  allowSignUp?: boolean;
 }
 
 export const GoogleIcon: Component<{ class?: string }> = (props) => (
@@ -101,14 +103,19 @@ export const OAuthButtons: Component<OAuthButtonsProps> = (props) => {
       // O-02: errorCallbackURL is context-aware (returns to current page, not hardcoded /login)
       const currentPath = window.location.pathname;
       const errorCallbackURL = `${callbackOrigin}${currentPath === '/' ? '/login' : currentPath}`;
+      const canRequestSignUp = props.mode === 'register' || Boolean(props.allowSignUp);
+      const newUserCallbackURL = canRequestSignUp && props.mode !== 'register'
+        ? `${callbackOrigin}/register?session=true`
+        : undefined;
 
       const res = await authClient.signIn.social({
         provider,
         callbackURL,
+        ...(newUserCallbackURL ? { newUserCallbackURL } : {}),
         errorCallbackURL,
-        // New OAuth users are only created from the explicit registration
-        // flow. Normal login never implicitly provisions an identity.
-        requestSignUp: props.mode === 'register',
+        // Smart sign-up is ONLY enabled on /register or explicitly on the global portal (in.zelys.app).
+        // Tenant subdomains keep requestSignUp=false (also enforced server-side in better-auth.ts).
+        requestSignUp: canRequestSignUp,
       });
 
       if (res?.error) {

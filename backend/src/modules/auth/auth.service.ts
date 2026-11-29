@@ -117,7 +117,7 @@ async function provisionTenant(
       eq(member.status, 'ACTIVE'),
     ));
   const maxCompanies = Number(maxCompaniesRow?.maxCompanies ?? 1);
-  if (Number(ownedCompanies?.count ?? 0) >= maxCompanies) {
+  if (maxCompanies !== -1 && Number(ownedCompanies?.count ?? 0) >= maxCompanies) {
     throw new DomainError('Has alcanzado el límite de empresas permitido por el plan seleccionado', 403, { code: 'PLAN_LIMIT_EXCEEDED' });
   }
 

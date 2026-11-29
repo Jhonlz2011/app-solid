@@ -107,7 +107,7 @@ export const BUSINESS_TYPES = [
 export const MENU_ITEM_STATUSES = ['active', 'development', 'deprecated'] as const;
 
 
-// SaaS plan IDs — these are the canonical catalog keys used by saas_plans.
+// SaaS plan IDs — public commercial catalog keys selectable by self-service tenants.
 export const SAAS_PLAN_IDS = [
     'free',
     'starter_monthly',
@@ -118,6 +118,13 @@ export const SAAS_PLAN_IDS = [
     'enterprise_yearly',
 ] as const;
 export type SaasPlanId = typeof SAAS_PLAN_IDS[number];
+
+// Internal non-public plans (never exposed via /api/saas/plans or selectable via register/upgrade).
+export const INTERNAL_SAAS_PLAN_IDS = ['platform_unlimited'] as const;
+export type InternalSaasPlanId = typeof INTERNAL_SAAS_PLAN_IDS[number];
+
+export const ALL_SAAS_PLAN_IDS = [...SAAS_PLAN_IDS, ...INTERNAL_SAAS_PLAN_IDS] as const;
+export type AnySaasPlanId = typeof ALL_SAAS_PLAN_IDS[number];
 
 export const SAAS_PLAN_FAMILIES = ['free', 'starter', 'pro', 'enterprise'] as const;
 export type SaasPlanFamily = typeof SAAS_PLAN_FAMILIES[number];

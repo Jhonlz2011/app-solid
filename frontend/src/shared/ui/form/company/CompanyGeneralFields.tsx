@@ -99,15 +99,8 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
                             <TextField.Root field={f}>
                                 <TextField.Label
                                     badge={
-                                        <Show
-                                            when={f().state.meta.isValidating}
-                                            fallback={
-                                                <Show when={isAvailableOk()}>
-                                                    <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
-                                                </Show>
-                                            }
-                                        >
-                                            <span class="text-[11px] text-muted">Verificando…</span>
+                                        <Show when={isAvailableOk()}>
+                                            <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
                                         </Show>
                                     }
                                 >
@@ -230,15 +223,8 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
                             <TextField.Root field={f}>
                                 <TextField.Label
                                     badge={
-                                        <Show
-                                            when={f().state.meta.isValidating}
-                                            fallback={
-                                                <Show when={isAvailableOk()}>
-                                                    <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
-                                                </Show>
-                                            }
-                                        >
-                                            <span class="text-[11px] text-muted">Verificando…</span>
+                                        <Show when={isAvailableOk()}>
+                                            <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
                                         </Show>
                                     }
                                 >
@@ -257,12 +243,12 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
                                         }
                                     }}
                                 />
+                                <TextField.ErrorMessage />
                                 <div class="flex items-center justify-between gap-2 mt-1 ml-1">
                                     <span class="text-[11px] text-muted font-mono truncate">
                                         https://<strong class="text-heading">{slugVal() || 'mi-empresa'}</strong>.zelys.app
                                     </span>
                                 </div>
-                                <TextField.ErrorMessage />
                             </TextField.Root>
                         );
                     }}

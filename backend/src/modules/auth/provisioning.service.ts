@@ -14,7 +14,7 @@ import {
     authMenuItems, warehouses, warehouseLocations, uom,
     saasTenantSubscriptions,
 } from '@app/schema/tables';
-import type { MenuItemStatus, RbacModule, SaasPaymentMethodType, SaasPlanId, SaasSubscriptionStatus } from '@app/schema/enums';
+import type { AnySaasPlanId, MenuItemStatus, RbacModule, SaasPaymentMethodType, SaasSubscriptionStatus } from '@app/schema/enums';
 import { resolveAllowedModulesForPlan } from '@app/schema/backend';
 import { cacheService } from '../../core/cache';
 
@@ -29,7 +29,7 @@ export async function seedCompanyRBAC(
     tx: Tx,
     companyId: number,
     ownerUserId: string | number,
-    planId: SaasPlanId = 'free'
+    planId: AnySaasPlanId = 'free'
 ) {
     const ownerUserIdStr = String(ownerUserId);
 
@@ -110,7 +110,7 @@ export async function seedCompanyRBAC(
 export async function seedCompanySubscription(
     tx: Tx,
     companyId: number,
-    planId: SaasPlanId,
+    planId: AnySaasPlanId,
     status: SaasSubscriptionStatus,
     paymentMethod: SaasPaymentMethodType | null,
     currentPeriodEnd: Date | null = null,

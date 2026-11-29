@@ -402,7 +402,10 @@ const Login: Component = () => {
             <div class="grow border-t border-border" />
           </div>
 
-          <OAuthButtons redirectPath={getSafeRedirectPath(search())} />
+          <OAuthButtons
+            redirectPath={getSafeRedirectPath(search())}
+            allowSignUp={isGlobalPortal() && !branding.tenant()}
+          />
 
           <Show when={!branding.tenant()}>
             <p class="text-xs @sm:text-sm text-muted text-center">

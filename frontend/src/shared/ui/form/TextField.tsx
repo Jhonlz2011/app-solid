@@ -811,7 +811,7 @@ const ErrorMessage = (props: TextFieldErrorMessageProps) => {
             <Show when={context.isInvalid() && message()}>
                 <small
                     class={cn(
-                        "absolute -bottom-3.5 left-1 text-xs leading-none text-danger font-medium animate-in fade-in slide-in-from-top-1",
+                        "mt-1 ml-1 text-xs leading-snug text-danger font-medium animate-in fade-in slide-in-from-top-1",
                         local.class
                     )}
                     role="alert"

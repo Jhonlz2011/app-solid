@@ -1,4 +1,4 @@
-import { type RbacModule, type SaasPlanId, type SaasSubscriptionStatus } from '../enums';
+import { type AnySaasPlanId, type RbacModule, type SaasSubscriptionStatus } from '../enums';
 
 export const USABLE_SUBSCRIPTION_STATUSES = new Set<string>([
     'ACTIVE',
@@ -122,6 +122,18 @@ export const PLAN_DEFAULT_ENABLED_FEATURES: Record<string, readonly string[]> = 
         'modules.crm',
         'modules.sri_received_sync',
     ],
+    platform_unlimited: [
+        'modules.invoicing_sri',
+        'modules.retentions',
+        'modules.remission_guides',
+        'modules.pos',
+        'modules.accounting',
+        'modules.hr_payroll',
+        'modules.manufacturing',
+        'modules.tools',
+        'modules.crm',
+        'modules.sri_received_sync',
+    ],
 };
 
 /**
@@ -151,7 +163,7 @@ export function resolveAllowedModulesFromFeatures(activeFeatures: string[] | Rec
 /**
  * Resuelve los módulos RBAC permitidos para un plan determinado (O(1), en memoria pura)
  */
-export function resolveAllowedModulesForPlan(planId: SaasPlanId = 'free'): Set<RbacModule> {
+export function resolveAllowedModulesForPlan(planId: AnySaasPlanId = 'free'): Set<RbacModule> {
     const features = PLAN_DEFAULT_ENABLED_FEATURES[planId] || PLAN_DEFAULT_ENABLED_FEATURES.free;
     return resolveAllowedModulesFromFeatures(features as string[]);
 }

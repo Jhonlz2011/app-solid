@@ -438,12 +438,13 @@ export const auth = betterAuth({
     // Encrypts OAuth access/refresh/id tokens at rest using AES-256-GCM
     encryptOAuthTokens: true,
     accountLinking: {
-      // Explicit linkSocial() while authenticated is permitted;
-      // implicit linking on OAuth sign-in is strictly disabled.
+      // Implicit linking enabled for verified local accounts via trusted provider (Google).
+      // Accounts with active 2FA are blocked from implicit linking in databaseHooks.account.create.before
+      // so OAuth can never bypass an active 2FA policy without first authenticating + linking in Profile.
       enabled: true,
-      disableImplicitLinking: true,
+      disableImplicitLinking: false,
       requireLocalEmailVerified: true,
-      trustedProviders: [],
+      trustedProviders: ['google'],
     },
   },
   hooks: {
@@ -454,6 +455,37 @@ export const auth = betterAuth({
           message: 'El registro directo está deshabilitado. Registra tu empresa desde el flujo oficial.',
           code: 'SIGNUP_DISABLED',
         });
+      }
+
+      // 1b. Enforce that OAuth smart sign-up (`requestSignUp: true` / `newUserCallbackURL`)
+      //     is ONLY permitted from the global portal (in.zelys.app / localhost), never from a tenant subdomain.
+      if (ctx.path === '/sign-in/social' && ctx.request) {
+        const body = ctx.body as {
+          requestSignUp?: boolean;
+          callbackURL?: string;
+          newUserCallbackURL?: string;
+        } | undefined;
+
+        const requestTenantSlug = resolveRequestTenantSlug(ctx.request);
+        const callbackTenantSlug = (() => {
+          for (const candidate of [body?.callbackURL, body?.newUserCallbackURL]) {
+            if (!candidate) continue;
+            try {
+              const slug = resolveSlugFromHost(new URL(candidate).hostname);
+              if (slug) return slug;
+            } catch {
+              // Relative callback URLs inherit the request host
+            }
+          }
+          return null;
+        })();
+
+        if ((requestTenantSlug || callbackTenantSlug) && (body?.requestSignUp || body?.newUserCallbackURL)) {
+          throw new APIError('FORBIDDEN', {
+            message: 'El registro de nuevas cuentas solo está disponible desde el portal principal.',
+            code: 'SIGNUP_DISABLED',
+          });
+        }
       }
 
       // 2. Restrict Better Auth organization plugin surface to read-only list & set-active.
@@ -664,6 +696,32 @@ export const auth = betterAuth({
               email: (user as any).email,
             },
           );
+        },
+      },
+    },
+    account: {
+      create: {
+        before: async (accountRow, context) => {
+          // Guard implicit OAuth linking against bypassing an active 2FA policy.
+          // Explicit linkSocial() calls carry an active authenticated session and remain allowed.
+          if (accountRow.providerId && accountRow.providerId !== 'credential') {
+            const hasActiveSession = Boolean((context as any)?.context?.session?.user?.id);
+            if (!hasActiveSession && accountRow.userId) {
+              const [existingUser] = await adminDb
+                .select({ twoFactorEnabled: schema.user.twoFactorEnabled })
+                .from(schema.user)
+                .where(eq(schema.user.id, accountRow.userId))
+                .limit(1);
+
+              if (existingUser?.twoFactorEnabled) {
+                throw new APIError('FORBIDDEN', {
+                  message: 'Tu cuenta tiene 2FA activo. Inicia sesión con tu contraseña y vincula este proveedor desde Perfil.',
+                  code: 'TWO_FACTOR_LINKING_REQUIRED',
+                });
+              }
+            }
+          }
+          return { data: accountRow };
         },
       },
     },
