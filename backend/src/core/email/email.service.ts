@@ -8,6 +8,7 @@ const resend = env.RESEND_API_KEY ? new Resend(env.RESEND_API_KEY) : null;
 // Instancia dedicada para verificación offline de webhooks (standardwebhooks embebido en Resend v6)
 const resendWebhookClient = resend ?? new Resend('re_webhook_verifier_only');
 const SENDER_EMAIL = 'Zelys <no-reply@zelys.app>';
+const EMAIL_LOGO_URL = `${(env.NEXT_PUBLIC_CDN_URL || 'https://cdn.zelys.app').replace(/\/$/, '')}/brand/zelys-logo-email.png`;
 
 export function escapeHtml(value: string): string {
   return value
@@ -28,6 +29,7 @@ export function verifyResendWebhook(options: {
 
 function renderEmailLayout(opts: {
   title: string;
+  preheader?: string;
   heading: string;
   bodyHtml: string;
   ctaLabel: string;
@@ -36,57 +38,99 @@ function renderEmailLayout(opts: {
   footerHtml: string;
 }): string {
   const safeTitle = escapeHtml(opts.title);
+  const safePreheader = escapeHtml(opts.preheader ?? opts.heading);
   const safeHeading = escapeHtml(opts.heading);
   const safeCtaLabel = escapeHtml(opts.ctaLabel);
   const safeCtaUrl = escapeHtml(opts.ctaUrl);
   const safeHelper = escapeHtml(opts.ctaHelperText ?? 'Si el botón no abre directamente, copia este enlace en tu navegador:');
+  const safeLogoUrl = escapeHtml(EMAIL_LOGO_URL);
 
   return `<!DOCTYPE html>
-<html>
+<html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <meta name="supported-color-schemes" content="light dark">
   <title>${safeTitle}</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f4f7fb; color: #1e293b; margin: 0; padding: 40px 10px; }
-    .container { max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 16px; padding: 40px 30px; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05); border: 1px solid #e2e8f0; }
-    .logo-wrapper { text-align: center; margin-bottom: 30px; }
-    .logo { font-size: 26px; font-weight: 800; color: #2563eb; letter-spacing: -0.025em; }
-    h1 { font-size: 22px; font-weight: 700; color: #0f172a; margin-top: 0; margin-bottom: 16px; text-align: center; }
-    p { font-size: 15px; line-height: 1.6; color: #475569; margin-bottom: 20px; }
-    .card { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 24px 0; }
-    .card-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #64748b; margin-bottom: 8px; }
+    :root { color-scheme: light dark; supported-color-schemes: light dark; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f1f5f9; color: #1e293b; margin: 0; padding: 0; -webkit-font-smoothing: antialiased; }
+    .outer-wrap { width: 100%; background-color: #f1f5f9; padding: 36px 12px; }
+    .container { max-width: 580px; width: 100%; margin: 0 auto; background-color: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; }
+    .brand-bar { height: 4px; background: linear-gradient(90deg, #0D86C8 0%, #12B7CA 50%, #1AD6CC 100%); background-color: #0D86C8; }
+    .inner { padding: 36px 32px 32px 32px; }
+    h1 { font-size: 22px; font-weight: 700; color: #0f172a; margin: 0 0 16px 0; text-align: center; letter-spacing: -0.02em; }
+    p { font-size: 15px; line-height: 1.65; color: #475569; margin: 0 0 18px 0; }
+    .card { background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 22px 0; }
+    .card-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: #64748b; margin-bottom: 6px; }
     .card-company { font-size: 18px; font-weight: 700; color: #0f172a; margin-bottom: 12px; }
     .cred-row { font-size: 14px; color: #334155; margin: 6px 0; }
-    .callout-success { background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 14px 16px; margin: 24px 0; font-size: 14px; color: #166534; line-height: 1.5; }
-    .callout-info { background-color: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 14px 16px; margin: 24px 0; font-size: 14px; color: #1e40af; line-height: 1.5; }
-    .btn-container { text-align: center; margin: 30px 0; }
-    .btn { display: inline-block; background-color: #2563eb; color: #ffffff !important; text-decoration: none; padding: 13px 36px; font-weight: 600; font-size: 15px; border-radius: 10px; }
-    .btn:hover { background-color: #1d4ed8; }
-    .link-fallback { background-color: #f8fafc; border-radius: 8px; padding: 12px; font-size: 13px; word-break: break-all; color: #64748b; border: 1px solid #e2e8f0; margin-top: 12px; }
-    .link-fallback a { color: #2563eb; text-decoration: none; }
-    .footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.5; }
+    .callout-success { background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 14px 16px; margin: 22px 0; font-size: 14px; color: #166534; line-height: 1.55; }
+    .callout-info { background-color: #f0f9ff; border: 1px solid #bae6fd; border-radius: 10px; padding: 14px 16px; margin: 22px 0; font-size: 14px; color: #0c4a6e; line-height: 1.55; }
+    .link-fallback { background-color: #f8fafc; border-radius: 8px; padding: 12px 14px; font-size: 12px; word-break: break-all; color: #64748b; border: 1px solid #e2e8f0; margin-top: 8px; }
+    .link-fallback a { color: #0D86C8; text-decoration: none; }
+    .footer { margin-top: 32px; padding-top: 20px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #94a3b8; text-align: center; line-height: 1.6; }
+    @media (prefers-color-scheme: dark) {
+      body, .outer-wrap { background-color: #0b1120 !important; color: #e2e8f0 !important; }
+      .container { background-color: #111827 !important; border-color: #1e293b !important; }
+      h1, .card-company, .wordmark-main { color: #f8fafc !important; }
+      p, .cred-row { color: #cbd5e1 !important; }
+      .card, .link-fallback { background-color: #0f172a !important; border-color: #1e293b !important; }
+      .footer { border-top-color: #1e293b !important; color: #64748b !important; }
+    }
   </style>
 </head>
-<body>
-  <div class="container">
-    <div class="logo-wrapper">
-      <span class="logo">Zelys<span style="color: #64748b;">ERP</span></span>
-    </div>
-    <h1>${safeHeading}</h1>
-    ${opts.bodyHtml}
-    <div class="btn-container">
-      <a href="${safeCtaUrl}" class="btn">${safeCtaLabel}</a>
-    </div>
-    <p style="margin-bottom: 4px;">${safeHelper}</p>
-    <div class="link-fallback">
-      <a href="${safeCtaUrl}">${safeCtaUrl}</a>
-    </div>
-    <div class="footer">
-      ${opts.footerHtml}<br>
-      © 2026 Zelys. Todos los derechos reservados.
-    </div>
-  </div>
+<body style="margin:0;padding:0;background-color:#f1f5f9;">
+  <div style="display:none;font-size:1px;color:#f1f5f9;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;">${safePreheader}</div>
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" class="outer-wrap" style="background-color:#f1f5f9;padding:36px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="580" class="container" style="max-width:580px;width:100%;background-color:#ffffff;border-radius:16px;border:1px solid #e2e8f0;overflow:hidden;">
+          <tr>
+            <td class="brand-bar" style="height:4px;background-color:#0D86C8;background:linear-gradient(90deg,#0D86C8 0%,#12B7CA 50%,#1AD6CC 100%);font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <tr>
+            <td class="inner" style="padding:36px 32px 32px 32px;">
+              <!-- Header Brand (PNG @2x hosted on R2 CDN — Gmail/Outlook/Apple Mail safe) -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:0 auto 28px auto;">
+                <tr>
+                  <td valign="middle" style="padding-right:10px;">
+                    <img src="${safeLogoUrl}" alt="Zelys" width="40" height="40" style="display:block;width:40px;height:40px;border:0;outline:none;text-decoration:none;" />
+                  </td>
+                  <td valign="middle">
+                    <span class="wordmark-main" style="font-size:24px;font-weight:800;color:#0f172a;letter-spacing:-0.03em;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">Zelys<span style="color:#0D86C8;font-weight:700;">ERP</span></span>
+                  </td>
+                </tr>
+              </table>
+
+              <h1 style="font-size:22px;font-weight:700;color:#0f172a;margin:0 0 16px 0;text-align:center;">${safeHeading}</h1>
+              ${opts.bodyHtml}
+
+              <!-- Bulletproof CTA Button -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto;">
+                <tr>
+                  <td align="center" bgcolor="#0D86C8" style="border-radius:10px;background-color:#0D86C8;">
+                    <a href="${safeCtaUrl}" target="_blank" style="display:inline-block;padding:13px 34px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:10px;">${safeCtaLabel}</a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0 0 6px 0;font-size:13px;color:#64748b;">${safeHelper}</p>
+              <div class="link-fallback" style="background-color:#f8fafc;border-radius:8px;padding:12px 14px;font-size:12px;word-break:break-all;color:#64748b;border:1px solid #e2e8f0;">
+                <a href="${safeCtaUrl}" style="color:#0D86C8;text-decoration:none;">${safeCtaUrl}</a>
+              </div>
+
+              <div class="footer" style="margin-top:32px;padding-top:20px;border-top:1px solid #e2e8f0;font-size:12px;color:#94a3b8;text-align:center;line-height:1.6;">
+                ${opts.footerHtml}<br>
+                © ${new Date().getFullYear()} Zelys · Plataforma Empresarial en la Nube. Todos los derechos reservados.
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
 </body>
 </html>`;
 }

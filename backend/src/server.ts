@@ -43,6 +43,8 @@ const corsOriginValidator = (request: Request): boolean => {
   return isAllowedOriginUrl(origin);
 };
 
+const handleBetterAuth = ({ request }: { request: Request }) => auth.handler(request);
+
 // ============================================================================
 // 2. API APP (Sub-aplicación con todas las rutas del dominio, AOT habilitado)
 // ============================================================================
@@ -111,8 +113,18 @@ export const apiApp = new Elysia({ prefix: '/api' })
       );
     },
   }))
-  .all('/auth/*', ({ request }) => auth.handler(request))
-  .all('/auth', ({ request }) => auth.handler(request))
+  // Register explicit HTTP method wildcards so root `.get('*', serveSpa)` in Elysia 1.4
+  // never takes radix-router precedence over Better Auth GET endpoints
+  // (/verify-email, /callback/*, /organization/list, /get-session, /ok).
+  .get('/auth/*', handleBetterAuth)
+  .post('/auth/*', handleBetterAuth)
+  .put('/auth/*', handleBetterAuth)
+  .patch('/auth/*', handleBetterAuth)
+  .delete('/auth/*', handleBetterAuth)
+  .all('/auth/*', handleBetterAuth)
+  .get('/auth', handleBetterAuth)
+  .post('/auth', handleBetterAuth)
+  .all('/auth', handleBetterAuth)
   // Domain routes
   .use(tenantRoutes)
   .use(profileRoutes)
@@ -140,13 +152,16 @@ export const apiApp = new Elysia({ prefix: '/api' })
   .use(saasRoutes);
 
 // ============================================================================
-// 3. ROOT SERVER (Monta /api y sirve la SPA)
+// 3. ROOT SERVER (Monta /api y ruta interna /_internal/spa para Caddy SSR)
 // ============================================================================
 
-const app = new Elysia()
+export const rootApp = new Elysia()
+  .use(errorHandlerPlugin)
   .get('/health', () => ({ status: 'ok', ts: Date.now() }))
   .use(apiApp)
-  .get('*', serveSpa);
+  .get('/_internal/spa', serveSpa);
+
+const app = rootApp;
 
 if (import.meta.main) {
   app.listen({ port: env.PORT, hostname: '0.0.0.0' });

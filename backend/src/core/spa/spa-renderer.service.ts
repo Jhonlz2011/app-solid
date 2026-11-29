@@ -164,19 +164,34 @@ function injectAppConfig(html: string, apiUrl: string, sseUrl: string): string {
     return html.replace('</head>', () => replacement);
 }
 
-// Wildcard Elysia route handler for serving the branded SPA index.html
+// Dedicated internal Elysia route handler (GET /_internal/spa) called by Caddy for tenant SSR branding
 export async function serveSpa({ request, query, set }: { request: Request; query: Record<string, string | undefined>; set: any }) {
     const url = new URL(request.url);
 
-    // Safety check: Never serve SPA for broken /api/ endpoints
-    if (url.pathname.startsWith('/api/')) {
+    // Defense-in-depth: never serve SPA for /api paths
+    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
         set.status = 404;
-        return { error: 'Not Found', details: 'Endpoint not registered under /api' };
+        return { code: 'NOT_FOUND', message: 'Endpoint no encontrado' };
     }
 
+    const rawHost = (request.headers.get('host') || '').trim().toLowerCase().split(':')[0];
     const originalHost = (env.TRUSTED_PROXY_HEADERS ? request.headers.get('x-original-host') : null)
         || request.headers.get('host')
         || '';
+    const normalizedOriginalHost = originalHost.trim().toLowerCase().split(':')[0];
+
+    // Never render SPA when accessed through the public API hostname (even with spoofed X-Original-Host)
+    if (rawHost === 'api.zelys.app' || normalizedOriginalHost === 'api.zelys.app') {
+        set.status = 404;
+        return { code: 'NOT_FOUND', message: 'Recurso no encontrado en el servidor API' };
+    }
+
+    // In production, only accept requests rewritten internally by Caddy (private Docker network)
+    if (env.NODE_ENV === 'production' && request.headers.get('x-internal-spa') !== 'true') {
+        set.status = 404;
+        return { code: 'NOT_FOUND', message: 'Ruta no encontrada' };
+    }
+
     const slug = resolveSlugFromHost(originalHost, env.NODE_ENV === 'production' ? null : query.slug);
 
     let html: string;

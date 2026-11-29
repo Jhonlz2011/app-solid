@@ -39,7 +39,7 @@ const publicSaasRoutes = new Elysia()
      * Get all active public plans with their features
      */
     .get('/plans', async (): Promise<SaasPlanItemType[]> => {
-        return cacheService.getOrSet('saas:catalog:plans:v1', async () => {
+        return cacheService.getOrSet('saas:catalog:plans:v2', async () => {
             const [plans, featureMatrix] = await Promise.all([
                 adminDb
                     .select()
@@ -93,6 +93,7 @@ const publicSaasRoutes = new Elysia()
                     interval: p.interval,
                     price_usd: p.price_usd,
                     annual_discount_percent: p.annual_discount_percent ?? 0,
+                    trial_days: p.trial_days ?? 0,
                     is_popular: p.is_popular ?? false,
                     sort_order: p.sort_order ?? 0,
                     features: feat.map,

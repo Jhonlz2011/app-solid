@@ -51,6 +51,36 @@ describe('Email XSS escaping & Resend v6 native webhook verification (no svix)',
     }
   });
 
+  it('renders Gmail/Outlook-safe transactional email layout with CDN PNG logo and no inline SVG', async () => {
+    const captured: Array<{ to: string; subject: string; html: string; text?: string }> = [];
+    const sendSpy = spyOn(emailService, 'sendEmail').mockImplementation(
+      async (to: string, subject: string, html: string, text?: string) => {
+        captured.push({ to, subject, html, text });
+        return { id: 'test-logo-email' };
+      },
+    );
+
+    try {
+      await emailService.sendVerificationEmail(
+        'nuevo@empresa.ec',
+        'https://acme.zelys.app/verify-email?token=tok123&email=nuevo%40empresa.ec',
+        'María Pérez',
+      );
+
+      expect(captured).toHaveLength(1);
+      const { html, text } = captured[0];
+      expect(html).toContain('https://cdn.zelys.app/brand/zelys-logo-email.png');
+      expect(html).toContain('width="40"');
+      expect(html).toContain('height="40"');
+      expect(html).toContain('alt="Zelys"');
+      expect(html).not.toMatch(/<svg[\s>]/i);
+      expect(html).not.toContain('zelys-icon.svg');
+      expect(text).toContain('https://acme.zelys.app/verify-email?token=tok123');
+    } finally {
+      sendSpy.mockRestore();
+    }
+  });
+
   it('verifies valid Standard Webhooks HMAC-SHA256 signatures via resend@6 webhooks.verify()', () => {
     const secret = `whsec_${Buffer.from('zelys-super-secret-webhook-key-2026').toString('base64')}`;
     const payload = JSON.stringify({

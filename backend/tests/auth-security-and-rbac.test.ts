@@ -1,6 +1,6 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import { Elysia } from 'elysia';
-import { apiApp } from '../src/server';
+import { apiApp, rootApp } from '../src/server';
 import { auth, resolveRequestTenantSlug } from '../src/config/better-auth';
 import { extractIpFromHeaders } from '../src/plugins/ip';
 import { authGuard } from '../src/plugins/auth-guard';
@@ -429,6 +429,82 @@ describe('RBAC hierarchy checks & change-email confirmation XSS escaping', () =>
       expect(captured[0].html).toContain('&quot; onclick=&quot;evil()');
       expect(captured[0].text).toContain('https://acme.zelys.app/verify-email?token=abc');
     } finally {
+      sendSpy.mockRestore();
+    }
+  });
+});
+
+describe('Elysia rootApp vs Better Auth GET routing & internal SPA guard', () => {
+  it('routes Better Auth GET endpoints cleanly and isolates /_internal/spa from public API traffic', async () => {
+    const store = new Map<string, string>();
+    const getSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => store.get(key) ?? null) as typeof redis.get);
+    const setSpy = spyOn(redis, 'set').mockImplementation((async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }) as typeof redis.set);
+    const sendSpy = spyOn(redis, 'send').mockImplementation((async (cmd: string, args?: string[]) => {
+      if (cmd === 'EVAL') {
+        const script = args?.[0] ?? '';
+        return script.includes('ZREMRANGEBYSCORE') ? [1, 14, 0] : 1;
+      }
+      if (cmd === 'GETDEL') return null;
+      return 'OK';
+    }) as typeof redis.send);
+
+    try {
+      // 1. /api/auth/ok must reach Better Auth directly
+      const okRes = await rootApp.handle(new Request('http://localhost/api/auth/ok'));
+      expect(okRes.status).toBe(200);
+      expect(await okRes.json()).toEqual({ ok: true });
+
+      // 2. /api/auth/verify-email?token=... must reach Better Auth (NOT 404 NOT_FOUND)
+      const verifyRes = await rootApp.handle(
+        new Request('http://localhost/api/auth/verify-email?token=invalid-test-token'),
+      );
+      expect(verifyRes.status).not.toBe(404);
+      const verifyText = await verifyRes.text();
+      expect(verifyText).not.toContain('Endpoint not registered under /api');
+
+      // 3. /api/auth/organization/list without session returns 401 from Better Auth (NOT 404)
+      const orgListRes = await rootApp.handle(new Request('http://localhost/api/auth/organization/list'));
+      expect(orgListRes.status).toBe(401);
+
+      // 4. Unknown /api/* path returns clean JSON 404 directly from Elysia errorHandlerPlugin
+      const unknownApiRes = await rootApp.handle(new Request('http://localhost/api/does-not-exist-xyz'));
+      expect(unknownApiRes.status).toBe(404);
+      const unknownApiBody = await unknownApiRes.json();
+      expect(unknownApiBody.code).toBe('NOT_FOUND');
+
+      // 5. Unknown root path returns clean JSON 404 (wildcard .get('*', serveSpa) is gone)
+      const unknownRootRes = await rootApp.handle(
+        new Request('https://api.zelys.app/random-page', {
+          headers: { host: 'api.zelys.app' },
+        }),
+      );
+      expect(unknownRootRes.status).toBe(404);
+      const unknownRootBody = await unknownRootRes.json();
+      expect(unknownRootBody.code).toBe('NOT_FOUND');
+
+      // 6. Direct call to /_internal/spa on api.zelys.app is rejected even with spoofed X-Original-Host
+      const spoofedSpaRes = await rootApp.handle(
+        new Request('https://api.zelys.app/_internal/spa', {
+          headers: {
+            host: 'api.zelys.app',
+            'x-original-host': 'acme.zelys.app',
+            'x-internal-spa': 'true',
+          },
+        }),
+      );
+      expect(spoofedSpaRes.status).toBe(404);
+      const spoofedSpaBody = await spoofedSpaRes.json();
+      expect(spoofedSpaBody.code).toBe('NOT_FOUND');
+
+      // 7. GET /api/tenants/lookup-ruc/:ruc validates 13-digit RUC format cleanly
+      const badRucRes = await rootApp.handle(new Request('http://localhost/api/tenants/lookup-ruc/12345'));
+      expect(badRucRes.status).toBe(400);
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
       sendSpy.mockRestore();
     }
   });

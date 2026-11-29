@@ -12,7 +12,9 @@ import {
   TenantHandoffRequestResponseSchema,
   TenantHandoffConsumeQuerySchema,
   TenantHandoffConsumeResponseSchema,
+  TenantRucLookupResponseSchema,
 } from '@app/schema/backend';
+import { SriService } from '../references/sri.service';
 import { registerRateLimit, checkRateLimit, sensitiveCheckRateLimit } from '../../plugins/rate-limit';
 import { requireMfaStepUp } from '../../plugins/mfa-step-up';
 import { ipPlugin } from '../../plugins/ip';
@@ -138,8 +140,36 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
         email: body.email,
         password: body.password,
       });
+
+      let requiresLogin = result.requiresLogin;
+      // Seamless activation for brand-new invited users: issue Better Auth session cookie immediately
+      // since Turnstile (accept_invitation) and the cryptographic SHA-256 invite token were already verified.
+      if (!result.isExistingUser && body.password) {
+        try {
+          const signInRes = await auth.api.signInEmail({
+            body: {
+              email: result.email,
+              password: body.password,
+            },
+            returnHeaders: true,
+          });
+          const rawHeaders = signInRes.headers;
+          if (rawHeaders) {
+            const setCookies = typeof rawHeaders.getSetCookie === 'function'
+              ? rawHeaders.getSetCookie()
+              : (rawHeaders.get('set-cookie') ? [rawHeaders.get('set-cookie')!] : []);
+            if (setCookies.length > 0) {
+              set.headers['set-cookie'] = setCookies.length === 1 ? setCookies[0] : setCookies;
+              requiresLogin = false;
+            }
+          }
+        } catch (err) {
+          console.warn('[AcceptInvitation] Auto sign-in skipped, falling back to /login:', err);
+        }
+      }
+
       set.status = 200;
-      return result;
+      return { ...result, requiresLogin };
     },
     {
       body: RbacAcceptInvitationBodySchema,
@@ -367,6 +397,52 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
   }, {
     params: t.Object({ ruc: t.String() }),
     response: t.Object({ available: t.Boolean() }),
+    beforeHandle: sensitiveCheckRateLimit,
+  })
+
+  // =========================================================================
+  // GET /lookup-ruc/:ruc — Public RUC availability + graceful SRI auto-fill
+  // Safe when sri_produccion is empty or unavailable (returns sri: null).
+  // =========================================================================
+  .get('/lookup-ruc/:ruc', async ({ params }) => {
+    const cleanRuc = params.ruc.trim();
+    if (!/^\d{13}$/.test(cleanRuc)) {
+      throw new DomainError('El RUC debe tener 13 dígitos numéricos', 400);
+    }
+
+    const [existingRows, sriRows] = await Promise.all([
+      adminDb
+        .select({ id: companies.id })
+        .from(companies)
+        .where(eq(companies.ruc, cleanRuc))
+        .limit(1),
+      SriService.buscarPorRuc(cleanRuc).catch((err) => {
+        console.warn('[Tenants] SRI RUC lookup unavailable (graceful fallback):', err?.message || err);
+        return [];
+      }),
+    ]);
+
+    const available = existingRows.length === 0;
+    const match = sriRows[0];
+
+    return {
+      available,
+      sri: match
+        ? {
+            razonSocial: match.razonSocial,
+            nombreComercial: match.nombreComercial ?? null,
+            city: match.city ?? null,
+            isActive: Boolean(match.isActive),
+            isSociedad: Boolean(match.isSociedad),
+            isRimpe: Boolean(match.isRimpe),
+            obligadoContabilidad: Boolean(match.obligadoContabilidad),
+            isContribuyenteEspecial: Boolean(match.contribuyenteEspecial),
+          }
+        : null,
+    };
+  }, {
+    params: t.Object({ ruc: t.String() }),
+    response: TenantRucLookupResponseSchema,
     beforeHandle: sensitiveCheckRateLimit,
   })
 

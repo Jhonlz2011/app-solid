@@ -68,9 +68,14 @@ export function resolveTenantUrl(slug?: string | null): string {
 
 /**
  * Resuelve el slug del tenant y nombre del destinatario para emails desde membresías activas.
+ * Prioriza búsqueda por userId (necesario en paso 2 de changeEmail, donde user.email aún no está en BD).
  */
-export async function getTenantInfoForEmail(email: string) {
+export async function getTenantInfoForEmail(email: string, userId?: string) {
   try {
+    const userPredicate = userId
+      ? eq(schema.user.id, userId)
+      : eq(schema.user.email, email.toLowerCase());
+
     const [orgRow] = await adminDb
       .select({
         name: schema.user.name,
@@ -81,7 +86,7 @@ export async function getTenantInfoForEmail(email: string) {
       .innerJoin(schema.organization, eq(schema.organization.id, schema.member.organizationId))
       .innerJoin(schema.companies, eq(schema.companies.organization_id, schema.organization.id))
       .where(and(
-        eq(schema.user.email, email.toLowerCase()),
+        userPredicate,
         eq(schema.member.status, 'ACTIVE'),
         eq(schema.companies.is_active, true),
       ))
@@ -421,6 +426,9 @@ export const auth = betterAuth({
             image: (profile as any).picture || undefined,
             username: generatedUsername,
             displayUsername: rawName || generatedUsername,
+            // Microsoft Entra ID / MSA omits `email_verified` on many verified corporate/personal accounts;
+            // treat as verified unless explicitly flagged false.
+            emailVerified: (profile as any).email_verified !== false && Boolean(rawEmail),
           };
         },
       },
@@ -516,8 +524,9 @@ export const auth = betterAuth({
         }
       }
 
-      // 5. Enforce Cloudflare Turnstile on credential sign-in & public password reset
-      const isPasswordSignIn = ctx.path === '/sign-in/email' || ctx.path === '/sign-in/username';
+      // 5. Enforce Cloudflare Turnstile on public HTTP credential sign-in & password reset
+      // Internal server calls (without ctx.request, e.g. post-invitation activation after Turnstile) bypass duplicate check.
+      const isPasswordSignIn = (ctx.path === '/sign-in/email' || ctx.path === '/sign-in/username') && Boolean(ctx.request);
       const isPublicPasswordResetRequest = ctx.path === '/request-password-reset' && Boolean(ctx.request);
 
       if (isPasswordSignIn || isPublicPasswordResetRequest) {
@@ -715,7 +724,7 @@ export const auth = betterAuth({
     revokeSessionsOnPasswordReset: true,
     password: argon2PasswordConfig,
     sendResetPassword: async ({ user, token }) => {
-      const { tenantSlug, recipientName } = await getTenantInfoForEmail(user.email);
+      const { tenantSlug, recipientName } = await getTenantInfoForEmail(user.email, user.id);
       const baseUrl = resolveTenantUrl(tenantSlug);
       const resetUrl = `${baseUrl}/reset-password?token=${encodeURIComponent(token)}`;
       await emailService.sendPasswordResetEmail(user.email, resetUrl, recipientName);
@@ -723,6 +732,7 @@ export const auth = betterAuth({
   },
   emailVerification: {
     sendOnSignUp: true,
+    sendOnSignIn: true,
     autoSignInAfterVerification: true,
     sendVerificationEmail: async ({ user, token }) => {
       // Throttle: máximo 1 email por minuto por dirección
@@ -735,9 +745,9 @@ export const auth = betterAuth({
       } catch { /* Redis no disponible — intentar el envío; Better Auth conserva rate limits */ }
 
       try {
-        const { tenantSlug, recipientName } = await getTenantInfoForEmail(user.email);
+        const { tenantSlug, recipientName } = await getTenantInfoForEmail(user.email, user.id);
         const baseUrl = resolveTenantUrl(tenantSlug);
-        const verificationUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}`;
+        const verificationUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}&email=${encodeURIComponent(user.email)}`;
         await emailService.sendVerificationEmail(user.email, verificationUrl, recipientName);
       } catch (error) {
         if (cooldownClaimed) await redis.unlink(cooldownKey).catch(() => {});
@@ -749,9 +759,9 @@ export const auth = betterAuth({
     changeEmail: {
       enabled: true,
       sendChangeEmailConfirmation: async ({ user, newEmail, token }) => {
-        const { tenantSlug, recipientName } = await getTenantInfoForEmail(user.email);
+        const { tenantSlug, recipientName } = await getTenantInfoForEmail(user.email, user.id);
         const baseUrl = resolveTenantUrl(tenantSlug);
-        const confirmationUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}`;
+        const confirmationUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}&flow=change-email-confirm`;
         await emailService.sendChangeEmailConfirmationEmail(user.email, {
           newEmail,
           confirmationUrl,
