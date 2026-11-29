@@ -136,9 +136,10 @@ export const OAuthButtons: Component<OAuthButtonsProps> = (props) => {
         size="md"
         radius="xl"
         fullWidth
+        class="bg-card-alt/50 hover:bg-card-alt border-border/80 hover:border-border-strong font-medium"
         disabled={loadingProvider() !== null}
         loading={loadingProvider() === 'google'}
-        loadingText="Conectando..."
+        loadingText="Conectando…"
         icon={<GoogleIcon class="size-4.5 shrink-0" />}
         onClick={() => handleOAuthSignIn('google')}
       >
@@ -153,9 +154,10 @@ export const OAuthButtons: Component<OAuthButtonsProps> = (props) => {
         size="md"
         radius="xl"
         fullWidth
+        class="bg-card-alt/50 hover:bg-card-alt border-border/80 hover:border-border-strong font-medium"
         disabled={loadingProvider() !== null}
         loading={loadingProvider() === 'microsoft'}
-        loadingText="Conectando..."
+        loadingText="Conectando…"
         icon={<MicrosoftIcon class="size-4.5 shrink-0" />}
         onClick={() => handleOAuthSignIn('microsoft')}
       >

@@ -135,8 +135,8 @@ export const useTextFieldContext = () => {
 // INPUT STYLES (shared)
 // ============================================================================
 const inputBaseStyles = `
-    w-full bg-card-alt border border-border text-text 
-    rounded-xl px-4 py-1.5 outline-none 
+    w-full bg-card-alt border border-border text-text text-sm
+    rounded-xl px-4 py-2 outline-none transition-colors
     hover:border-border-strong hover:bg-card
     focus:border-primary/65 focus:ring-2 focus:ring-primary/25
     disabled:cursor-not-allowed disabled:opacity-50
@@ -807,13 +807,19 @@ const ErrorMessage = (props: TextFieldErrorMessageProps) => {
         // Use field error if available, otherwise use children
         const message = () => context.errorMessage() || local.children;
 
+        const titleText = () => {
+            const msg = message();
+            return typeof msg === 'string' ? msg : undefined;
+        };
+
         return (
             <Show when={context.isInvalid() && message()}>
                 <small
                     class={cn(
-                        "mt-1 ml-1 text-xs leading-snug text-danger font-medium animate-in fade-in slide-in-from-top-1",
+                        "absolute top-full left-1 right-0 mt-1 text-[11px] leading-4 text-danger font-medium truncate animate-in fade-in duration-150",
                         local.class
                     )}
+                    title={titleText()}
                     role="alert"
                     {...others}
                 >

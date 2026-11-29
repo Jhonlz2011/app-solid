@@ -57,50 +57,50 @@ export function suggestUsername(fullName: string, emailVal?: string): string {
 
 // --- BASE FORMAT SCHEMAS (Used across Auth, Profile, RBAC & Pre-flight Availability Checks) ---
 export const UsernameFormatSchema = pipe(
-    string('El nombre de usuario es requerido'),
+    string('Usuario requerido'),
     trim(),
-    minLength(3, 'El nombre de usuario debe tener al menos 3 caracteres'),
-    maxLength(30, 'El nombre de usuario no puede exceder 30 caracteres'),
-    regex(/^[a-z0-9._-]+$/, 'Solo minúsculas, números, puntos y guiones')
+    minLength(3, 'Mínimo 3 caracteres'),
+    maxLength(30, 'Máximo 30 caracteres'),
+    regex(/^[a-z0-9._-]+$/, 'Solo minúsculas, números, . _ -')
 );
 
 export const EmailFormatSchema = pipe(
-    string('El correo electrónico es requerido'),
+    string('Correo requerido'),
     trim(),
-    minLength(1, 'El correo electrónico es requerido'),
-    email('Ingresa un correo electrónico válido')
+    minLength(1, 'Correo requerido'),
+    email('Correo electrónico inválido')
 );
 
 export const CedulaFormatSchema = pipe(
-    string('La cédula es requerida'),
+    string('Cédula requerida'),
     trim(),
-    regex(/^\d{10}$/, 'La cédula debe tener 10 dígitos numéricos'),
-    check(isValidEcuadorianCedulaStructure, 'Ingresa un número de cédula ecuatoriana válido')
+    regex(/^\d{10}$/, 'Debe tener 10 dígitos'),
+    check(isValidEcuadorianCedulaStructure, 'Cédula ecuatoriana inválida')
 );
 
 export const SlugFormatSchema = pipe(
-    string('El subdominio es requerido'),
+    string('Subdominio requerido'),
     trim(),
-    minLength(3, 'El subdominio debe tener al menos 3 caracteres'),
-    maxLength(30, 'El subdominio no puede exceder 30 caracteres'),
-    regex(/^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])?$/, 'Solo minúsculas, números y guiones (sin guion al inicio o final)'),
-    check((val) => !RESERVED_SUBDOMAINS.has(val.toLowerCase()), 'Este subdominio está reservado por la plataforma')
+    minLength(3, 'Mínimo 3 caracteres'),
+    maxLength(30, 'Máximo 30 caracteres'),
+    regex(/^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])?$/, 'Solo minúsculas, números y guiones'),
+    check((val) => !RESERVED_SUBDOMAINS.has(val.toLowerCase()), 'Subdominio reservado')
 );
 
 export const RucFormatSchema = pipe(
-    string('El RUC es requerido'),
+    string('RUC requerido'),
     trim(),
-    regex(/^\d{13}$/, 'El RUC debe tener 13 dígitos numéricos'),
-    check(isValidEcuadorianRucStructure, 'Ingresa un RUC ecuatoriano válido (ej: 1792345678001)')
+    regex(/^\d{13}$/, 'Debe tener 13 dígitos'),
+    check(isValidEcuadorianRucStructure, 'RUC ecuatoriano inválido')
 );
 
 // --- AUTH LOGIN ---
 export const AuthLoginSchema = object({
-    email: pipe(string(), minLength(1, 'Usuario o correo es requerido')),
+    email: pipe(string(), minLength(1, 'Usuario o correo requerido')),
     password: pipe(
         string(),
-        minLength(8, 'La contraseña debe tener al menos 8 caracteres'),
-        maxLength(128, 'La contraseña no puede exceder 128 caracteres')
+        minLength(8, 'Mínimo 8 caracteres'),
+        maxLength(128, 'Máximo 128 caracteres')
     ),
 });
 
@@ -111,10 +111,10 @@ export const ForgotPasswordSchema = object({
 export const ResetPasswordSchema = object({
     password: pipe(
         string(),
-        minLength(8, 'La contraseña debe tener al menos 8 caracteres'),
-        maxLength(128, 'La contraseña no puede exceder 128 caracteres')
+        minLength(8, 'Mínimo 8 caracteres'),
+        maxLength(128, 'Máximo 128 caracteres')
     ),
-    confirmPassword: pipe(string(), minLength(1, 'Confirma tu nueva contraseña')),
+    confirmPassword: pipe(string(), minLength(1, 'Confirma tu contraseña')),
 });
 
 // --- REGISTRATION STEP SCHEMAS ---

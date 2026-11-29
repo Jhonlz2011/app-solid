@@ -61,9 +61,9 @@ export const CompanyFiscalFields: Component<CompanyFiscalFieldsProps> = (props) 
     };
 
     return (
-        <div class="flex flex-col gap-4">
+        <div class="flex flex-col gap-y-6">
             {/* ─── Fila: Régimen SRI + Obligado a Contabilidad (o SRI Environment si advanced) ─── */}
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 gap-y-6 items-start">
                 {/* Régimen Tributario */}
                 <props.form.Field name="taxRegimeType" children={(f: any) => (
                     <div class="flex flex-col gap-1">

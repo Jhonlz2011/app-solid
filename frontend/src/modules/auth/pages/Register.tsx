@@ -1,13 +1,10 @@
-import { Component, createSignal, Show, createEffect, onMount, untrack } from 'solid-js';
-import { safeParse } from 'valibot';
+import { Component, createSignal, Show, createEffect, onMount } from 'solid-js';
 import { toast } from 'solid-sonner';
 import { useNavigate, useSearch } from '@tanstack/solid-router';
 import { createForm } from '@tanstack/solid-form';
 import {
     RegisterStep1Schema,
     RegisterStep2Schema,
-    UsernameFormatSchema,
-    EmailFormatSchema,
     suggestUsername,
     type RegisterStep1Data,
     type RegisterStep2Data,
@@ -18,15 +15,17 @@ import { activateNewTenantAndRedirect } from '../utils/resolve-routing';
 import { actions, useAuth } from '@modules/auth/store/auth.store';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
+import AuthCard from '../components/AuthCard';
 import OAuthButtons from '../components/OAuthButtons';
-import PasswordStrengthMeter from '../components/PasswordStrengthMeter';
+import PasswordFieldWithMeter from '../components/PasswordFieldWithMeter';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import CompanyFields from '../components/CompanyFields';
+import type { CompanyAvailabilityHandle } from '@shared/ui/form/company/CompanyGeneralFields';
 import AuthStepper from '../components/AuthStepper';
 import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
 import CompanySummaryCard from '../components/CompanySummaryCard';
-import { createUsernameAvailabilityValidator, createEmailAvailabilityValidator } from '@shared/ui/form/validators/availability.validators';
+import { createUsernameAvailabilityCheck, createEmailAvailabilityCheck } from '@shared/ui/form/validators/availability.validators';
 import { PlanSelector, resolvePlanSummary } from '../components/PlanSelector';
 import { Badge } from '@shared/ui/display/Badge';
 
@@ -92,9 +91,25 @@ const Register: Component = () => {
 
     // Turnstile handle — executed on-demand in confirmation step
     let turnstileRef: TurnstileHandle | undefined;
+    let companyAvailabilityHandle: CompanyAvailabilityHandle | undefined;
 
-    // ─── Handle OAuth return errors (e.g. account_not_linked, access_denied) ───
+    // Fine-grained reactive availability checks (created ONCE outside JSX — 0ms cached submit)
+    const usernameCheck = createUsernameAvailabilityCheck({
+        enabled: () => !isOAuthUser(),
+    });
+    const emailCheck = createEmailAvailabilityCheck({
+        enabled: () => !isOAuthUser(),
+    });
+
+    // ─── Handle OAuth return errors & rehydrate cached availability for saved drafts ───
     onMount(() => {
+        if (existingDraft?.step1?.username) {
+            usernameCheck.check(existingDraft.step1.username);
+        }
+        if (existingDraft?.step1?.email) {
+            emailCheck.check(existingDraft.step1.email);
+        }
+
         const errorParam = search()?.error;
         if (errorParam) {
             toast.error(getFriendlyErrorMessage(errorParam, 'No se pudo completar el registro con el proveedor externo.'));
@@ -126,6 +141,12 @@ const Register: Component = () => {
             onSubmit: RegisterStep1Schema,
         },
         onSubmit: async ({ value }) => {
+            const [userErr, emailErr] = await Promise.all([
+                usernameCheck.ensureChecked(value.username),
+                emailCheck.ensureChecked(value.email),
+            ]);
+            if (userErr || emailErr) return;
+
             saveDraft({
                 step1: {
                     fullName: value.fullName,
@@ -147,7 +168,7 @@ const Register: Component = () => {
         const suggested = suggestUsername(nameVal, emailVal);
         if (suggested && suggested !== step1Form.getFieldValue('username')) {
             step1Form.setFieldValue('username', suggested);
-            void step1Form.validateField('username', 'change');
+            usernameCheck.check(suggested);
         }
     };
 
@@ -201,6 +222,9 @@ const Register: Component = () => {
             onSubmit: RegisterStep2Schema,
         },
         onSubmit: async ({ value }) => {
+            if (companyAvailabilityHandle && !(await companyAvailabilityHandle.ensureChecked())) {
+                return;
+            }
             if (!isOAuthUser()) {
                 const s1 = step1Form.state.values;
                 saveDraft({
@@ -306,7 +330,7 @@ const Register: Component = () => {
     };
 
     return (
-        <div class="w-full p-6 sm:p-8 bg-card border border-border rounded-2xl shadow-xl">
+        <AuthCard width={step() === 2 ? 'wide' : 'medium'}>
             <AuthStepper
                 steps={stepperSteps()}
                 current={currentStepIndex()}
@@ -315,9 +339,8 @@ const Register: Component = () => {
 
             {/* ─── STEP 1: User (OAuth on top, mandatory Cédula, NO accordion, 4 ergonomic rows) ─── */}
             <Show when={step() === 0}>
-                <div data-medium-step="">
                 <div class="mb-5">
-                    <h2 class="text-2xl font-bold text-heading">Crear cuenta</h2>
+                    <h2 class="text-xl sm:text-2xl font-bold text-heading tracking-tight">Crear cuenta</h2>
                     <p class="text-muted text-sm mt-1">Comienza gratis con Google, Microsoft o con tus datos personales</p>
                 </div>
 
@@ -326,11 +349,11 @@ const Register: Component = () => {
                     <OAuthButtons mode="register" />
 
                     <div class="relative flex items-center justify-center my-5">
-                        <div class="grow border-t border-border" />
-                        <span class="px-3 text-xs text-muted font-medium uppercase tracking-wider bg-card">
+                        <div class="grow border-t border-border/80" />
+                        <span class="px-3 text-[11px] text-muted font-medium uppercase tracking-wider">
                             o regístrate con tu correo
                         </span>
-                        <div class="grow border-t border-border" />
+                        <div class="grow border-t border-border/80" />
                     </div>
                 </Show>
 
@@ -341,11 +364,11 @@ const Register: Component = () => {
                             setStep1Submitted(true);
                             step1Form.handleSubmit();
                         }}
-                        class="flex flex-col gap-4"
+                        class="flex flex-col gap-y-6"
                         novalidate
                     >
                         {/* Row 1: Full Name + Username */}
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 gap-y-6 items-start">
                             <step1Form.Field name="fullName" children={(f) => (
                                 <TextField.Root field={f}>
                                     <TextField.Label>Nombre completo *</TextField.Label>
@@ -366,52 +389,44 @@ const Register: Component = () => {
 
                             <step1Form.Field
                                 name="username"
-                                asyncDebounceMs={350}
-                                validators={{
-                                    onChangeAsync: createUsernameAvailabilityValidator({
-                                        enabled: () => !isOAuthUser(),
-                                    }),
-                                }}
-                                children={(f) => {
-                                    const val = () => String(f().state.value || '').trim();
-                                    const ok = () =>
-                                        safeParse(UsernameFormatSchema, val()).success &&
-                                        !f().state.meta.isValidating &&
-                                        f().state.meta.errors.length === 0;
-                                    return (
-                                        <TextField.Root field={f}>
-                                            <TextField.Label
-                                                badge={
-                                                    <Show when={ok()}>
-                                                        <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
-                                                    </Show>
+                                children={(f) => (
+                                    <TextField.Root
+                                        field={f}
+                                        validationState={usernameCheck.error() ? 'invalid' : undefined}
+                                    >
+                                        <TextField.Label
+                                            badge={
+                                                <Show when={usernameCheck.isAvailable()}>
+                                                    <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
+                                                </Show>
+                                            }
+                                        >
+                                            Nombre de usuario *
+                                        </TextField.Label>
+                                        <TextField.Input
+                                            type="text"
+                                            placeholder="ej: juan.perez"
+                                            autocomplete="username"
+                                            loading={usernameCheck.isChecking}
+                                            onInput={(e) => {
+                                                setUsernameManuallyEdited(true);
+                                                const raw = e.currentTarget.value;
+                                                const v = raw.toLowerCase().replace(/[^a-z0-9._-]/g, '');
+                                                if (v !== raw) {
+                                                    e.currentTarget.value = v;
+                                                    f().handleChange(v);
                                                 }
-                                            >
-                                                Nombre de usuario *
-                                            </TextField.Label>
-                                            <TextField.Input
-                                                type="text"
-                                                placeholder="ej: juan.perez"
-                                                autocomplete="username"
-                                                onInput={(e) => {
-                                                    setUsernameManuallyEdited(true);
-                                                    const raw = e.currentTarget.value;
-                                                    const v = raw.toLowerCase().replace(/[^a-z0-9._-]/g, '');
-                                                    if (v !== raw) {
-                                                        e.currentTarget.value = v;
-                                                        f().handleChange(v);
-                                                    }
-                                                }}
-                                            />
-                                            <TextField.ErrorMessage />
-                                        </TextField.Root>
-                                    );
-                                }}
+                                                usernameCheck.check(v);
+                                            }}
+                                        />
+                                        <TextField.ErrorMessage>{usernameCheck.error()}</TextField.ErrorMessage>
+                                    </TextField.Root>
+                                )}
                             />
                         </div>
 
                         {/* Row 2: Mandatory Cédula + Optional Phone */}
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 gap-y-6 items-start">
                             <step1Form.Field name="cedula" children={(f) => (
                                 <TextField.Root field={f}>
                                     <TextField.Label>Cédula *</TextField.Label>
@@ -458,59 +473,46 @@ const Register: Component = () => {
                         {/* Row 3: Full-width Email (prevents truncation of long addresses) */}
                         <step1Form.Field
                             name="email"
-                            asyncDebounceMs={350}
-                            validators={{
-                                onChangeAsync: createEmailAvailabilityValidator({
-                                    enabled: () => !isOAuthUser(),
-                                }),
-                            }}
-                            children={(f) => {
-                                const val = () => String(f().state.value || '').trim();
-                                const ok = () =>
-                                    safeParse(EmailFormatSchema, val()).success &&
-                                    !f().state.meta.isValidating &&
-                                    f().state.meta.errors.length === 0;
-                                return (
-                                    <TextField.Root field={f}>
-                                        <TextField.Label
-                                            badge={
-                                                <Show when={ok()}>
-                                                    <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
-                                                </Show>
-                                            }
-                                        >
-                                            Correo electrónico *
-                                        </TextField.Label>
-                                        <TextField.Input
-                                            type="email"
-                                            placeholder="correo@empresa.com"
-                                            autocomplete="email"
-                                            disabled={isOAuthUser()}
-                                            onBlur={() =>
-                                                maybeSuggestUsername(
-                                                    String(step1Form.getFieldValue('fullName') || ''),
-                                                    String(f().state.value || ''),
-                                                )
-                                            }
-                                        />
-                                        <TextField.ErrorMessage />
-                                    </TextField.Root>
-                                );
-                            }}
+                            children={(f) => (
+                                <TextField.Root
+                                    field={f}
+                                    validationState={emailCheck.error() ? 'invalid' : undefined}
+                                >
+                                    <TextField.Label
+                                        badge={
+                                            <Show when={emailCheck.isAvailable()}>
+                                                <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
+                                            </Show>
+                                        }
+                                    >
+                                        Correo electrónico *
+                                    </TextField.Label>
+                                    <TextField.Input
+                                        type="email"
+                                        placeholder="correo@empresa.com"
+                                        autocomplete="email"
+                                        disabled={isOAuthUser()}
+                                        loading={emailCheck.isChecking}
+                                        onInput={(e) => {
+                                            emailCheck.check(e.currentTarget.value);
+                                        }}
+                                        onBlur={() =>
+                                            maybeSuggestUsername(
+                                                String(step1Form.getFieldValue('fullName') || ''),
+                                                String(f().state.value || ''),
+                                            )
+                                        }
+                                    />
+                                    <TextField.ErrorMessage>{emailCheck.error()}</TextField.ErrorMessage>
+                                </TextField.Root>
+                            )}
                         />
 
-                        {/* Row 4: Full-width Password + single-line PasswordStrengthMeter */}
+                        {/* Row 4: Full-width Password + PasswordStrengthMeter (Zero-CLS & Zero-Overlap) */}
                         <Show when={!isOAuthUser()}>
-                            <step1Form.Field name="password" children={(f) => untrack(() => (
-                                <div class="flex flex-col gap-1">
-                                    <TextField.Root field={f}>
-                                        <TextField.Label>Contraseña *</TextField.Label>
-                                        <TextField.PasswordInput placeholder="Mínimo 8 caracteres" autocomplete="new-password" />
-                                        <TextField.ErrorMessage />
-                                    </TextField.Root>
-                                    <PasswordStrengthMeter password={f().state.value} />
-                                </div>
-                            ))} />
+                            <step1Form.Field name="password" children={(f) => (
+                                <PasswordFieldWithMeter field={f} />
+                            )} />
                         </Show>
 
                         <step1Form.Subscribe
@@ -521,19 +523,26 @@ const Register: Component = () => {
                             })}
                             children={(s) => (
                                 <Button
-                                    class="mt-2"
+                                    class="mt-1 font-semibold"
                                     type="submit"
+                                    radius="xl"
                                     fullWidth
-                                    disabled={(!isOAuthUser() && !existingDraft?.step1 && !s().isDirty) || s().isSubmitting || !s().canSubmit}
-                                    loading={s().isSubmitting}
-                                    loadingText="Continuando…"
+                                    disabled={
+                                        (!isOAuthUser() && !existingDraft?.step1 && !s().isDirty) ||
+                                        s().isSubmitting ||
+                                        !s().canSubmit ||
+                                        usernameCheck.status() === 'taken' ||
+                                        emailCheck.status() === 'taken'
+                                    }
+                                    loading={usernameCheck.isChecking() || emailCheck.isChecking()}
+                                    loadingText="Verificando disponibilidad…"
                                 >
                                     Siguiente: Datos de empresa
                                 </Button>
                             )}
                         />
 
-                        <div class="text-sm text-muted mt-1 text-center">
+                        <div class="text-sm text-muted text-center">
                             ¿Ya tienes cuenta?{' '}
                             <a
                                 href="/login"
@@ -548,12 +557,10 @@ const Register: Component = () => {
                         </div>
                     </form>
                 </FormSubmissionContext.Provider>
-                </div>
             </Show>
 
             {/* ─── STEP 2: Company ─── */}
             <Show when={step() === 1}>
-                <div data-medium-step="">
                 <Show when={isOAuthUser()}>
                     <div class="flex items-center justify-between gap-3 p-3 mb-4 rounded-xl bg-primary/10 border border-primary/20 text-primary text-xs font-medium">
                         <div class="flex items-center gap-2 min-w-0">
@@ -566,8 +573,8 @@ const Register: Component = () => {
                     </div>
                 </Show>
 
-                <div class="mb-4">
-                    <h2 class="text-2xl font-bold text-heading">Datos de empresa</h2>
+                <div class="mb-5">
+                    <h2 class="text-xl sm:text-2xl font-bold text-heading tracking-tight">Datos de empresa</h2>
                     <p class="text-muted text-sm mt-1">Configura la información fiscal y comercial de tu negocio</p>
                 </div>
 
@@ -578,24 +585,25 @@ const Register: Component = () => {
                             setStep2Submitted(true);
                             step2Form.handleSubmit();
                         }}
-                        class="flex flex-col gap-4"
+                        class="flex flex-col gap-y-6"
                         novalidate
                     >
                         <CompanyFields
                             form={step2Form}
                             stepSubmitted={step2Submitted}
+                            availabilityRef={(handle) => { companyAvailabilityHandle = handle; }}
                         />
 
-                        <div class="flex items-center gap-3 mt-4 pt-4 border-t border-border">
+                        <div class="flex items-center gap-3 mt-2 pt-4 border-t border-border">
                             <Show
                                 when={!isOAuthUser()}
                                 fallback={
-                                    <Button variant="outline" type="button" onClick={handleCancelOAuth}>
+                                    <Button variant="outline" radius="xl" type="button" onClick={handleCancelOAuth}>
                                         Cancelar
                                     </Button>
                                 }
                             >
-                                <Button variant="outline" type="button" onClick={() => setStep(0)}>
+                                <Button variant="outline" radius="xl" type="button" onClick={() => setStep(0)}>
                                     Atrás
                                 </Button>
                             </Show>
@@ -607,10 +615,12 @@ const Register: Component = () => {
                                 children={(s) => (
                                     <Button
                                         type="submit"
+                                        radius="xl"
                                         fullWidth
+                                        class="font-semibold"
                                         disabled={!s().canSubmit || s().isSubmitting}
-                                        loading={s().isSubmitting}
-                                        loadingText="Continuando…"
+                                        loading={Boolean(companyAvailabilityHandle?.isChecking())}
+                                        loadingText="Verificando disponibilidad…"
                                     >
                                         Siguiente: Elegir plan
                                     </Button>
@@ -619,12 +629,11 @@ const Register: Component = () => {
                         </div>
                     </form>
                 </FormSubmissionContext.Provider>
-                </div>
             </Show>
 
             {/* ─── STEP 3: Plan Selection (adaptive wide step) ─── */}
             <Show when={step() === 2}>
-                <div data-wide-step="" class="space-y-5">
+                <div class="space-y-5">
                     <PlanSelector
                         selectedPlanId={selectedPlanId()}
                         onPlanChange={(planId) => {
@@ -647,10 +656,10 @@ const Register: Component = () => {
                     />
 
                     <div class="flex items-center justify-between gap-3 pt-4 border-t border-border">
-                        <Button variant="outline" type="button" onClick={() => setStep(1)}>
+                        <Button variant="outline" radius="xl" type="button" onClick={() => setStep(1)}>
                             Atrás
                         </Button>
-                        <Button type="button" onClick={() => setStep(3)}>
+                        <Button type="button" radius="xl" class="font-semibold" onClick={() => setStep(3)}>
                             Continuar a confirmación
                         </Button>
                     </div>
@@ -660,7 +669,7 @@ const Register: Component = () => {
             {/* ─── STEP 4: Confirmation ─── */}
             <Show when={step() === 3}>
                 <div class="mb-4">
-                    <h2 class="text-2xl font-bold text-heading">Confirmar registro</h2>
+                    <h2 class="text-xl sm:text-2xl font-bold text-heading tracking-tight">Confirmar registro</h2>
                     <p class="text-muted text-sm mt-1">
                         {isOAuthUser()
                             ? 'Revisa los datos antes de crear y activar tu espacio de trabajo'
@@ -717,6 +726,7 @@ const Register: Component = () => {
                 <div class="flex items-center gap-3 pt-4 border-t border-border mt-4">
                     <Button
                         variant="outline"
+                        radius="xl"
                         type="button"
                         onClick={() => setStep(2)}
                         disabled={submitting()}
@@ -724,7 +734,9 @@ const Register: Component = () => {
                         Atrás
                     </Button>
                     <Button
+                        radius="xl"
                         fullWidth
+                        class="font-semibold"
                         disabled={submitting()}
                         loading={submitting()}
                         loadingText={isOAuthUser() ? 'Creando empresa…' : 'Creando cuenta…'}
@@ -734,7 +746,7 @@ const Register: Component = () => {
                     </Button>
                 </div>
             </Show>
-        </div>
+        </AuthCard>
     );
 };
 

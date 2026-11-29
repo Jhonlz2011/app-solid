@@ -7,6 +7,7 @@ import { authClient } from '@shared/lib/auth-client';
 import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
+import AuthCard from '../components/AuthCard';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
 import { MailIcon } from '@icons/MailIcon';
@@ -91,7 +92,7 @@ const ForgotPassword: Component = () => {
   };
 
   return (
-    <div class="w-full p-6 sm:p-8 bg-card border border-border rounded-2xl shadow-card">
+    <AuthCard>
       <Show
         when={!submittedEmail()}
         fallback={
@@ -100,7 +101,7 @@ const ForgotPassword: Component = () => {
               <CheckIcon class="size-7" />
             </div>
             <div>
-              <h1 class="text-xl font-bold text-heading">Revisa tu correo</h1>
+              <h1 class="text-xl font-bold text-heading tracking-tight">Revisa tu correo</h1>
               <p class="text-sm text-muted mt-1.5 leading-relaxed">
                 Si existe una cuenta asociada a <strong class="text-heading">{submittedEmail()}</strong>, te hemos enviado un enlace seguro para restablecer tu contraseña.
               </p>
@@ -111,6 +112,7 @@ const ForgotPassword: Component = () => {
             <div class="flex flex-col gap-2.5 w-full mt-2">
               <Button
                 variant="outline"
+                radius="xl"
                 fullWidth
                 loading={resending()}
                 loadingText="Reenviando…"
@@ -123,6 +125,7 @@ const ForgotPassword: Component = () => {
               <Button
                 variant="ghost"
                 size="sm"
+                radius="xl"
                 fullWidth
                 onClick={() => navigate({ to: '/login', search: { email: submittedEmail() || undefined } })}
               >
@@ -147,7 +150,7 @@ const ForgotPassword: Component = () => {
               setHasAttemptedSubmit(true);
               form.handleSubmit();
             }}
-            class="flex flex-col gap-5"
+            class="flex flex-col gap-y-6"
             novalidate
           >
             <form.Field name="email">
@@ -172,7 +175,9 @@ const ForgotPassword: Component = () => {
               children={(s) => (
                 <Button
                   type="submit"
+                  radius="xl"
                   fullWidth
+                  class="font-semibold"
                   disabled={s().isSubmitting}
                   loading={s().isSubmitting}
                   loadingText="Enviando enlace…"
@@ -201,7 +206,7 @@ const ForgotPassword: Component = () => {
         action="forgot_password"
         ref={(handle) => { turnstileRef = handle; }}
       />
-    </div>
+    </AuthCard>
   );
 };
 

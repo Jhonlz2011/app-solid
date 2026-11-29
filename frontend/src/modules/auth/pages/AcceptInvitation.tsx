@@ -11,7 +11,8 @@ import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
 import { Badge } from '@shared/ui/display/Badge';
-import PasswordStrengthMeter from '../components/PasswordStrengthMeter';
+import AuthCard from '../components/AuthCard';
+import PasswordFieldWithMeter from '../components/PasswordFieldWithMeter';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
 
@@ -141,14 +142,14 @@ export const AcceptInvitation: Component = () => {
     }));
 
     return (
-        <div class="w-full p-6 sm:p-8 bg-card border border-border rounded-2xl shadow-xl">
+        <AuthCard>
             {/* Header */}
             <div class="mb-6">
                 <div class="flex items-center gap-2 mb-2">
                     <span class="size-2 rounded-full bg-primary animate-pulse" />
                     <span class="text-xs font-semibold text-primary uppercase tracking-wider">Invitación Corporativa</span>
                 </div>
-                <h1 class="text-2xl font-bold text-heading">Bienvenido al equipo</h1>
+                <h1 class="text-xl sm:text-2xl font-bold text-heading tracking-tight">Bienvenido al equipo</h1>
                 <p class="text-muted text-sm mt-1">
                     {isExistingUser()
                         ? 'Confirma tu consentimiento para unir tu cuenta de Zelys a esta empresa'
@@ -175,7 +176,7 @@ export const AcceptInvitation: Component = () => {
                         <p class="text-sm text-muted">
                             El enlace de invitación no es válido o ha expirado.
                         </p>
-                        <Button variant="outline" onClick={() => navigate({ to: '/login' })}>
+                        <Button variant="outline" radius="xl" onClick={() => navigate({ to: '/login' })}>
                             Ir al inicio de sesión
                         </Button>
                     </div>
@@ -196,7 +197,9 @@ export const AcceptInvitation: Component = () => {
 
                             <Button
                                 type="button"
+                                radius="xl"
                                 fullWidth
+                                class="font-semibold"
                                 onClick={handleAcceptExistingUser}
                                 disabled={submitting()}
                                 loading={submitting()}
@@ -215,24 +218,21 @@ export const AcceptInvitation: Component = () => {
                                 setHasAttemptedSubmit(true);
                                 form.handleSubmit();
                             }}
-                            class="flex flex-col gap-4"
+                            class="flex flex-col gap-y-6"
                             novalidate
                         >
                             <form.Field
                                 name="password"
                                 validators={{
-                                    onChange: ({ value }) => (!value || value.length < 8) ? 'La contraseña debe tener al menos 8 caracteres' : undefined,
+                                    onChange: ({ value }) => (!value || value.length < 8) ? 'Mínimo 8 caracteres' : undefined,
                                 }}
                             >
                                 {(f) => (
-                                    <div class="flex flex-col gap-1">
-                                        <TextField.Root field={f} disabled={submitting()}>
-                                            <TextField.Label>Nueva contraseña *</TextField.Label>
-                                            <TextField.PasswordInput placeholder="Mínimo 8 caracteres" autocomplete="new-password" />
-                                            <TextField.ErrorMessage />
-                                        </TextField.Root>
-                                        <PasswordStrengthMeter password={f().state.value} />
-                                    </div>
+                                    <PasswordFieldWithMeter
+                                        field={f}
+                                        label="Nueva contraseña *"
+                                        disabled={submitting}
+                                    />
                                 )}
                             </form.Field>
 
@@ -266,11 +266,12 @@ export const AcceptInvitation: Component = () => {
                                 children={(s) => (
                                     <Button
                                         type="submit"
+                                        radius="xl"
                                         fullWidth
+                                        class="mt-1 font-semibold"
                                         disabled={submitting() || s().isSubmitting}
                                         loading={submitting() || s().isSubmitting}
                                         loadingText="Activando cuenta…"
-                                        class="mt-2"
                                     >
                                         Activar cuenta y entrar
                                     </Button>
@@ -284,7 +285,7 @@ export const AcceptInvitation: Component = () => {
                     </FormSubmissionContext.Provider>
                 </Show>
             </Show>
-        </div>
+        </AuthCard>
     );
 };
 

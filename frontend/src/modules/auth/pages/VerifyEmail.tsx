@@ -16,6 +16,7 @@ import {
 } from '../utils/resolve-routing';
 import Button from '@form/Button';
 import { Badge } from '@shared/ui/display/Badge';
+import AuthCard from '../components/AuthCard';
 import { MailIcon } from '@icons/MailIcon';
 import { CheckIcon } from '@icons/CheckIcon';
 import { LogoutIcon } from '@icons/LogoutIcon';
@@ -300,13 +301,7 @@ const VerifyEmail: Component = () => {
   };
 
   return (
-    <div
-      class="w-full p-6 sm:p-8 rounded-2xl text-center transition-all duration-300"
-      classList={{
-        'bg-card/85 backdrop-blur-md shadow-2xl ring-1 ring-white/10': !!branding.tenant()?.loginBgUrl,
-        'bg-card border border-border shadow-card': !branding.tenant()?.loginBgUrl,
-      }}
-    >
+    <AuthCard class="text-center">
       <Switch>
         {/* ── VERIFIED ─────────────────────────────────────────── */}
         <Match when={status() === 'verified'}>
@@ -454,7 +449,9 @@ const VerifyEmail: Component = () => {
               </Show>
 
               <Button
+                radius="xl"
                 fullWidth
+                class="font-semibold"
                 onClick={handleManualRecheck}
                 loading={checkingStatus()}
                 loadingText="Comprobando…"
@@ -465,6 +462,7 @@ const VerifyEmail: Component = () => {
 
               <Button
                 variant="outline"
+                radius="xl"
                 fullWidth
                 onClick={handleResend}
                 loading={resending()}
@@ -480,6 +478,7 @@ const VerifyEmail: Component = () => {
               <Button
                 variant="ghost"
                 size="sm"
+                radius="xl"
                 fullWidth
                 onClick={handleLogoutOrLogin}
                 icon={<LogoutIcon class="size-4" />}
@@ -490,7 +489,7 @@ const VerifyEmail: Component = () => {
           </div>
         </Match>
       </Switch>
-    </div>
+    </AuthCard>
   );
 };
 

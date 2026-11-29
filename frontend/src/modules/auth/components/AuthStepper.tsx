@@ -57,8 +57,8 @@ export const AuthStepper: Component<AuthStepperProps> = (props) => {
                             {/* Step Label */}
                             <span
                                 class={cn(
-                                    'text-xs font-medium whitespace-nowrap hidden sm:inline transition-colors duration-200',
-                                    isCurrent() ? 'text-heading font-semibold' : isCompleted() ? 'text-text' : 'text-muted',
+                                    'text-xs tracking-tight whitespace-nowrap hidden sm:inline transition-colors duration-200',
+                                    isCurrent() ? 'text-heading font-semibold' : isCompleted() ? 'text-text font-medium' : 'text-muted font-medium',
                                 )}
                             >
                                 {label}

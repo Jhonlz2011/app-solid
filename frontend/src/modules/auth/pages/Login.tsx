@@ -13,6 +13,7 @@ import { isGlobalPortalHost, resolveSlugFromHost, buildTenantUrl } from '@app/sc
 import { resolvePostAuthRouting, getSafeRedirectPath, executeAuthNavigation, buildHandoffTargetUrl } from '../utils/resolve-routing';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
+import AuthCard from '../components/AuthCard';
 import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
 import OAuthButtons from '../components/OAuthButtons';
 import { MailIcon } from '@icons/MailIcon';
@@ -223,13 +224,7 @@ const Login: Component = () => {
   const showingBlockingState = () => showTenants() || twoFactorRequired() || Boolean(noAccessSlug() && discoveredTenants().length === 0);
 
   return (
-    <div
-      class="@container w-full p-6 sm:p-8 rounded-2xl transition-all duration-300"
-      classList={{
-        'bg-card/85 backdrop-blur-md shadow-2xl ring-1 ring-white/10': !!branding.tenant()?.loginBgUrl,
-        'bg-card border border-border shadow-card': !branding.tenant()?.loginBgUrl,
-      }}
-    >
+    <AuthCard class="@container">
       {/* ── Logo / Brand ── */}
       <div class="flex flex-col items-center @sm:flex-row gap-4 mb-3">
         <div class="shrink-0">
@@ -293,7 +288,7 @@ const Login: Component = () => {
             e.stopPropagation();
             form.handleSubmit();
           }}
-          class="flex flex-col gap-5"
+          class="flex flex-col gap-y-6"
           novalidate
         >
           {/* Contextual inline alert when user has not verified email yet */}
@@ -309,6 +304,7 @@ const Login: Component = () => {
                 type="button"
                 variant="outline"
                 size="sm"
+                radius="xl"
                 icon={<MailIcon class="size-3.5" />}
                 onClick={() =>
                   navigate({
@@ -325,12 +321,11 @@ const Login: Component = () => {
           {/* Email / Username */}
           <form.Field name="email">
             {(field) => (
-              <TextField.Root field={field} class="pb-1">
+              <TextField.Root field={field}>
                 <TextField.Label>Usuario o correo electrónico *</TextField.Label>
                 <TextField.Input
                   id="login-email"
                   type="text"
-                  class="py-2"
                   required
                   placeholder="nombre@empresa.com"
                   autocomplete="username"
@@ -344,7 +339,7 @@ const Login: Component = () => {
           {/* Password with "¿Olvidaste tu contraseña?" on the label row */}
           <form.Field name="password">
             {(field) => (
-              <TextField.Root field={field} class="pb-1">
+              <TextField.Root field={field}>
                 <TextField.Label
                   badge={
                     <a
@@ -360,7 +355,6 @@ const Login: Component = () => {
                 </TextField.Label>
                 <TextField.PasswordInput
                   id="login-password"
-                  class="py-2"
                   required
                   placeholder="••••••••"
                   autocomplete="current-password"
@@ -385,6 +379,7 @@ const Login: Component = () => {
                 type="submit"
                 fullWidth
                 size="md"
+                radius="xl"
                 class="font-semibold cursor-pointer"
                 disabled={state().isSubmitting}
                 loading={state().isSubmitting}
@@ -396,10 +391,10 @@ const Login: Component = () => {
           />
 
           {/* ── OAuth Social Providers ── */}
-          <div class="relative flex items-center justify-center my-1">
-            <div class="grow border-t border-border" />
-            <span class="px-3 text-xs text-muted font-medium uppercase tracking-wider bg-card">o continúa con</span>
-            <div class="grow border-t border-border" />
+          <div class="relative flex items-center justify-center my-0.5">
+            <div class="grow border-t border-border/80" />
+            <span class="px-3 text-[11px] text-muted font-medium uppercase tracking-wider">o continúa con</span>
+            <div class="grow border-t border-border/80" />
           </div>
 
           <OAuthButtons
@@ -627,7 +622,7 @@ const Login: Component = () => {
           </div>
         </div>
       </Show>
-    </div>
+    </AuthCard>
   );
 };
 

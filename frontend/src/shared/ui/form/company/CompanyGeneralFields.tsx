@@ -1,12 +1,16 @@
-import { Component, Show, createSignal, type Accessor } from 'solid-js';
-import { safeParse } from 'valibot';
+import { Component, Show, createSignal, onMount, type Accessor } from 'solid-js';
 import TextField, { FieldLabel } from '@form/TextField';
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@form/Select';
 import { businessTypeSelectOptions, type SelectOption } from '@shared/constants/entity-labels';
 import { hasFieldError, getFieldError, type AnyFormApi } from '@shared/ui/form/form.types';
-import { createSlugAvailabilityValidator, createRucAvailabilityValidator } from '@shared/ui/form/validators/availability.validators';
-import { SlugFormatSchema, RucFormatSchema, suggestTenantSlug } from '@app/schema/frontend';
+import { createSlugAvailabilityCheck, createRucAvailabilityCheck } from '@shared/ui/form/validators/availability.validators';
+import { suggestTenantSlug } from '@app/schema/frontend';
 import type { TenantRucLookupResponseType } from '@app/schema/dto';
+
+export interface CompanyAvailabilityHandle {
+    ensureChecked: () => Promise<boolean>;
+    isChecking: () => boolean;
+}
 
 export interface CompanyGeneralFieldsProps {
     form: AnyFormApi;
@@ -17,11 +21,16 @@ export interface CompanyGeneralFieldsProps {
     checkRucAvailability?: boolean;
     enableSriLookup?: boolean;
     isMatrizRequired?: boolean;
+    availabilityRef?: (handle: CompanyAvailabilityHandle) => void;
 }
 
 export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props) => {
     const [slugManuallyEdited, setSlugManuallyEdited] = createSignal(false);
     const [sriMatchInfo, setSriMatchInfo] = createSignal<{ active: boolean; city: string | null } | null>(null);
+
+    const slugCheck = createSlugAvailabilityCheck({
+        enabled: () => Boolean(props.showSlug && (props.checkSlugAvailability ?? true)),
+    });
 
     const handleSriAutoFill = (sri: TenantRucLookupResponseType['sri']) => {
         if (!sri) {
@@ -52,11 +61,16 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
                 const candidate = suggestTenantSlug(sri.nombreComercial || sri.razonSocial);
                 if (candidate) {
                     props.form.setFieldValue('slug', candidate);
-                    void props.form.validateField('slug', 'change');
+                    slugCheck.check(candidate);
                 }
             }
         }
     };
+
+    const rucCheck = createRucAvailabilityCheck({
+        enabled: () => Boolean(props.checkRucAvailability),
+        onSriMatch: props.enableSriLookup ? (sri) => handleSriAutoFill(sri) : undefined,
+    });
 
     const maybeSuggestSlugFromName = (rawName: string) => {
         if (!props.showSlug || slugManuallyEdited()) return;
@@ -65,41 +79,46 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
         const candidate = suggestTenantSlug(rawName);
         if (candidate) {
             props.form.setFieldValue('slug', candidate);
-            void props.form.validateField('slug', 'change');
+            slugCheck.check(candidate);
         }
     };
 
-    return (
-        <div class="flex flex-col gap-4">
-            {/* ─── Fila: RUC + Tipo de Negocio (RUC primero para disparar autocompletado SRI) ─── */}
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
-                {/* RUC */}
-                <props.form.Field
-                    name="ruc"
-                    asyncDebounceMs={350}
-                    validators={{
-                        onChangeAsync: props.checkRucAvailability
-                            ? createRucAvailabilityValidator(
-                                props.enableSriLookup
-                                    ? { onSriMatch: (sri) => handleSriAutoFill(sri) }
-                                    : undefined,
-                            )
-                            : undefined,
-                    }}
-                    children={(f: any) => {
-                        const rucVal = () => String(f().state.value || '').trim();
-                        const isFormatValid = () => safeParse(RucFormatSchema, rucVal()).success;
-                        const isAvailableOk = () =>
-                            Boolean(props.checkRucAvailability) &&
-                            isFormatValid() &&
-                            !f().state.meta.isValidating &&
-                            f().state.meta.errors.length === 0;
+    onMount(() => {
+        const initRuc = String(props.form.getFieldValue('ruc') || '').trim();
+        if (initRuc && props.checkRucAvailability) rucCheck.check(initRuc);
 
-                        return (
-                            <TextField.Root field={f}>
+        const initSlug = String(props.form.getFieldValue('slug') || '').trim();
+        if (initSlug && props.showSlug && (props.checkSlugAvailability ?? true)) slugCheck.check(initSlug);
+
+        props.availabilityRef?.({
+            isChecking: () => rucCheck.isChecking() || slugCheck.isChecking(),
+            ensureChecked: async () => {
+                const rucVal = String(props.form.getFieldValue('ruc') || '');
+                const slugVal = String(props.form.getFieldValue('slug') || '');
+                const [rucErr, slugErr] = await Promise.all([
+                    rucCheck.ensureChecked(rucVal),
+                    slugCheck.ensureChecked(slugVal),
+                ]);
+                return !rucErr && !slugErr;
+            },
+        });
+    });
+
+    return (
+        <div class="flex flex-col gap-y-6">
+            {/* ─── Fila: RUC + Tipo de Negocio (RUC primero para disparar autocompletado SRI) ─── */}
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 gap-y-6 items-start">
+                {/* RUC */}
+                <props.form.Field name="ruc">
+                    {(f: any) => (
+                        <div class="flex flex-col">
+                            <TextField.Root
+                                field={f}
+                                validationState={rucCheck.error() ? 'invalid' : undefined}
+                            >
                                 <TextField.Label
                                     badge={
-                                        <Show when={isAvailableOk()}>
+                                        <Show when={Boolean(props.checkRucAvailability) && rucCheck.isAvailable()}>
                                             <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
                                         </Show>
                                     }
@@ -111,6 +130,7 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
                                     inputMode="numeric"
                                     placeholder="1792345678001"
                                     maxLength={13}
+                                    loading={rucCheck.isChecking}
                                     onInput={(e) => {
                                         const raw = e.currentTarget.value;
                                         const v = raw.replace(/\D/g, '');
@@ -121,27 +141,28 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
                                         if (v.length < 13) {
                                             setSriMatchInfo(null);
                                         }
+                                        rucCheck.check(v);
                                     }}
                                 />
-                                <TextField.ErrorMessage />
-                                <Show when={sriMatchInfo()}>
-                                    {(info) => (
-                                        <div class="flex flex-wrap items-center gap-1.5 mt-1 ml-1">
-                                            <span class="text-[11px] font-medium text-success">
-                                                ✓ Datos autocompletados del SRI
-                                            </span>
-                                            <Show when={!info().active}>
-                                                <span class="text-[11px] font-medium text-warning">
-                                                    (Estado inactivo/suspendido en SRI)
-                                                </span>
-                                            </Show>
-                                        </div>
-                                    )}
-                                </Show>
+                                <TextField.ErrorMessage>{rucCheck.error()}</TextField.ErrorMessage>
                             </TextField.Root>
-                        );
-                    }}
-                />
+                            <Show when={sriMatchInfo()}>
+                                {(info) => (
+                                    <div class="flex flex-wrap items-center gap-1.5 pt-5 ml-1">
+                                        <span class="text-[11px] font-medium text-success">
+                                            ✓ Datos autocompletados del SRI
+                                        </span>
+                                        <Show when={!info().active}>
+                                            <span class="text-[11px] font-medium text-warning">
+                                                (Inactivo/suspendido en SRI)
+                                            </span>
+                                        </Show>
+                                    </div>
+                                )}
+                            </Show>
+                        </div>
+                    )}
+                </props.form.Field>
 
                 {/* Tipo de Negocio */}
                 <props.form.Field name="businessType" children={(f: any) => (
@@ -175,7 +196,7 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
             </div>
 
             {/* ─── Fila: Razón Social + Nombre Comercial ─── */}
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 gap-y-6">
                 <props.form.Field name="businessName" children={(f: any) => (
                     <TextField.Root field={f}>
                         <TextField.Label>Razón Social *</TextField.Label>
@@ -203,61 +224,55 @@ export const CompanyGeneralFields: Component<CompanyGeneralFieldsProps> = (props
 
             {/* ─── Fila Opcional: Slug (Subdominio con vista previa en vivo) ─── */}
             <Show when={props.showSlug}>
-                <props.form.Field
-                    name="slug"
-                    asyncDebounceMs={350}
-                    validators={{
-                        onChangeAsync: (props.checkSlugAvailability ?? true)
-                            ? createSlugAvailabilityValidator()
-                            : undefined,
-                    }}
-                    children={(f: any) => {
+                <props.form.Field name="slug">
+                    {(f: any) => {
                         const slugVal = () => String(f().state.value || '').trim();
-                        const isFormatValid = () => safeParse(SlugFormatSchema, slugVal()).success;
-                        const isAvailableOk = () =>
-                            isFormatValid() &&
-                            !f().state.meta.isValidating &&
-                            f().state.meta.errors.length === 0;
-
                         return (
-                            <TextField.Root field={f}>
-                                <TextField.Label
-                                    badge={
-                                        <Show when={isAvailableOk()}>
-                                            <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
-                                        </Show>
-                                    }
+                            <div class="flex flex-col">
+                                <TextField.Root
+                                    field={f}
+                                    validationState={slugCheck.error() ? 'invalid' : undefined}
                                 >
-                                    Subdominio de acceso *
-                                </TextField.Label>
-                                <TextField.Input
-                                    type="text"
-                                    placeholder="mi-empresa"
-                                    onInput={(e) => {
-                                        setSlugManuallyEdited(true);
-                                        const raw = e.currentTarget.value;
-                                        const v = raw.toLowerCase().replace(/[^a-z0-9-]/g, '');
-                                        if (v !== raw) {
-                                            e.currentTarget.value = v;
-                                            f().handleChange(v);
+                                    <TextField.Label
+                                        badge={
+                                            <Show when={slugCheck.isAvailable()}>
+                                                <span class="text-[11px] font-semibold text-success">✓ Disponible</span>
+                                            </Show>
                                         }
-                                    }}
-                                />
-                                <TextField.ErrorMessage />
-                                <div class="flex items-center justify-between gap-2 mt-1 ml-1">
+                                    >
+                                        Subdominio de acceso *
+                                    </TextField.Label>
+                                    <TextField.Input
+                                        type="text"
+                                        placeholder="mi-empresa"
+                                        loading={slugCheck.isChecking}
+                                        onInput={(e) => {
+                                            setSlugManuallyEdited(true);
+                                            const raw = e.currentTarget.value;
+                                            const v = raw.toLowerCase().replace(/[^a-z0-9-]/g, '');
+                                            if (v !== raw) {
+                                                e.currentTarget.value = v;
+                                                f().handleChange(v);
+                                            }
+                                            slugCheck.check(v);
+                                        }}
+                                    />
+                                    <TextField.ErrorMessage>{slugCheck.error()}</TextField.ErrorMessage>
+                                </TextField.Root>
+                                <div class="flex items-center justify-between gap-2 pt-5 ml-1">
                                     <span class="text-[11px] text-muted font-mono truncate">
                                         https://<strong class="text-heading">{slugVal() || 'mi-empresa'}</strong>.zelys.app
                                     </span>
                                 </div>
-                            </TextField.Root>
+                            </div>
                         );
                     }}
-                />
+                </props.form.Field>
             </Show>
 
             {/* ─── Fila Opcional: Teléfono + Email (Para Perfil en Configuración) ─── */}
             <Show when={props.showContact}>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 gap-y-6">
                     <props.form.Field name="phone" children={(f: any) => (
                         <TextField.Root field={f}>
                             <TextField.Label optional>Teléfono de Contacto</TextField.Label>

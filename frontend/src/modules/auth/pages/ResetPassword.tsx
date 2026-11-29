@@ -7,8 +7,9 @@ import { authClient } from '@shared/lib/auth-client';
 import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
+import AuthCard from '../components/AuthCard';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
-import PasswordStrengthMeter from '../components/PasswordStrengthMeter';
+import PasswordFieldWithMeter from '../components/PasswordFieldWithMeter';
 import { LockIcon } from '@icons/LockIcon';
 
 const ResetPassword: Component = () => {
@@ -63,7 +64,7 @@ const ResetPassword: Component = () => {
   }));
 
   return (
-    <div class="w-full p-6 sm:p-8 bg-card border border-border rounded-2xl shadow-card">
+    <AuthCard>
       <div class="mb-6">
         <h1 class="text-xl sm:text-2xl font-bold text-heading tracking-tight">Restablecer contraseña</h1>
         <p class="text-xs sm:text-sm text-muted mt-1">
@@ -81,7 +82,7 @@ const ResetPassword: Component = () => {
             <p class="text-sm text-muted">
               El enlace de recuperación no es válido o ha expirado. Solicita uno nuevo.
             </p>
-            <Button variant="outline" fullWidth onClick={() => navigate({ to: '/forgot-password' })}>
+            <Button variant="outline" radius="xl" fullWidth onClick={() => navigate({ to: '/forgot-password' })}>
               Solicitar nuevo enlace
             </Button>
           </div>
@@ -95,24 +96,17 @@ const ResetPassword: Component = () => {
               setHasAttemptedSubmit(true);
               form.handleSubmit();
             }}
-            class="flex flex-col gap-4"
+            class="flex flex-col gap-y-6"
             novalidate
           >
             <form.Field name="password">
               {(f) => (
-                <div class="flex flex-col gap-1">
-                  <TextField.Root field={f}>
-                    <TextField.Label>Nueva contraseña *</TextField.Label>
-                    <TextField.PasswordInput
-                      id="reset-password"
-                      placeholder="Mínimo 8 caracteres"
-                      autocomplete="new-password"
-                      leftIcon={<LockIcon class="size-4 text-muted" />}
-                    />
-                    <TextField.ErrorMessage />
-                  </TextField.Root>
-                  <PasswordStrengthMeter password={f().state.value} />
-                </div>
+                <PasswordFieldWithMeter
+                  field={f}
+                  label="Nueva contraseña *"
+                  id="reset-password"
+                  leftIcon={<LockIcon class="size-4 text-muted" />}
+                />
               )}
             </form.Field>
 
@@ -146,11 +140,12 @@ const ResetPassword: Component = () => {
               children={(s) => (
                 <Button
                   type="submit"
+                  radius="xl"
                   fullWidth
+                  class="mt-1 font-semibold"
                   disabled={s().isSubmitting}
                   loading={s().isSubmitting}
                   loadingText="Actualizando contraseña…"
-                  class="mt-2"
                 >
                   Guardar nueva contraseña
                 </Button>
@@ -159,7 +154,7 @@ const ResetPassword: Component = () => {
           </form>
         </FormSubmissionContext.Provider>
       </Show>
-    </div>
+    </AuthCard>
   );
 };
 

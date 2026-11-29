@@ -12,8 +12,10 @@ import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
 import { ApiError, getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import CompanyFields from '../components/CompanyFields';
+import type { CompanyAvailabilityHandle } from '@shared/ui/form/company/CompanyGeneralFields';
 import CompanySummaryCard from '../components/CompanySummaryCard';
 import AuthStepper from '../components/AuthStepper';
+import AuthCard from '../components/AuthCard';
 import MfaStepUpDialog from '../components/MfaStepUpDialog';
 import { ScrollArea } from '@/layout/components/ScrollArea';
 import { Badge } from '@shared/ui/display/Badge';
@@ -31,6 +33,7 @@ export const CreateCompany: Component = () => {
 
     // Turnstile (on-demand execution on submit)
     let turnstileRef: TurnstileHandle | undefined;
+    let companyAvailabilityHandle: CompanyAvailabilityHandle | undefined;
 
     const [selectedPlanId, setSelectedPlanId] = createSignal<SaasPlanId>('free');
 
@@ -51,6 +54,9 @@ export const CreateCompany: Component = () => {
             onSubmit: RegisterStep2Schema,
         },
         onSubmit: async () => {
+            if (companyAvailabilityHandle && !(await companyAvailabilityHandle.ensureChecked())) {
+                return;
+            }
             setStep(1);
         },
     }));
@@ -95,12 +101,12 @@ export const CreateCompany: Component = () => {
     return (
         <ScrollArea resetKey={step()}>
             <div class={`mx-auto py-8 px-4 sm:px-6 transition-[max-width] duration-300 ease-out ${step() === 1 ? 'max-w-5xl' : 'max-w-2xl'}`}>
-                <div class="p-6 sm:p-8 bg-card border border-border rounded-2xl shadow-xl">
+                <AuthCard width={step() === 1 ? 'wide' : 'medium'}>
                     {/* Header */}
                     <div class="mb-6 pb-4 border-b border-border">
                         <div class="flex items-center justify-between">
                             <div>
-                                <h1 class="text-2xl font-bold text-heading">Registrar nueva empresa</h1>
+                                <h1 class="text-xl sm:text-2xl font-bold text-heading tracking-tight">Registrar nueva empresa</h1>
                                 <p class="text-muted text-sm mt-1">
                                     Crea y aprovisiona un nuevo espacio de trabajo independiente para tu cuenta.
                                 </p>
@@ -131,17 +137,19 @@ export const CreateCompany: Component = () => {
                                     setStepSubmitted(true);
                                     form.handleSubmit();
                                 }}
-                                class="flex flex-col gap-4"
+                                class="flex flex-col gap-y-6"
                                 novalidate
                             >
                                 <CompanyFields
                                     form={form}
                                     stepSubmitted={stepSubmitted}
+                                    availabilityRef={(handle) => { companyAvailabilityHandle = handle; }}
                                 />
 
-                                <div class="flex items-center justify-end gap-3 mt-4 pt-4 border-t border-border">
+                                <div class="flex items-center justify-end gap-3 mt-2 pt-4 border-t border-border">
                                     <Button
                                         variant="outline"
+                                        radius="xl"
                                         type="button"
                                         onClick={() => navigate({ to: '/dashboard' })}
                                     >
@@ -150,15 +158,16 @@ export const CreateCompany: Component = () => {
                                     <form.Subscribe
                                         selector={(s) => ({
                                             isSubmitting: s.isSubmitting,
-                                            isValidating: s.isValidating,
                                             canSubmit: s.canSubmit,
                                         })}
                                         children={(s) => (
                                             <Button
                                                 type="submit"
+                                                radius="xl"
+                                                class="font-semibold"
                                                 disabled={!s().canSubmit || s().isSubmitting}
-                                                loading={s().isSubmitting || s().isValidating}
-                                                loadingText="Validando…"
+                                                loading={Boolean(companyAvailabilityHandle?.isChecking())}
+                                                loadingText="Verificando disponibilidad…"
                                             >
                                                 Continuar
                                             </Button>
@@ -180,6 +189,7 @@ export const CreateCompany: Component = () => {
                             <div class="flex items-center justify-between gap-3 pt-4 border-t border-border">
                                 <Button
                                     variant="outline"
+                                    radius="xl"
                                     type="button"
                                     onClick={() => setStep(0)}
                                 >
@@ -187,6 +197,8 @@ export const CreateCompany: Component = () => {
                                 </Button>
                                 <Button
                                     type="button"
+                                    radius="xl"
+                                    class="font-semibold"
                                     onClick={() => setStep(2)}
                                 >
                                     Continuar
@@ -216,6 +228,7 @@ export const CreateCompany: Component = () => {
                             <div class="flex items-center justify-between gap-3 pt-4 border-t border-border mt-4">
                                 <Button
                                     variant="outline"
+                                    radius="xl"
                                     type="button"
                                     onClick={() => setStep(1)}
                                     disabled={submitting()}
@@ -223,6 +236,8 @@ export const CreateCompany: Component = () => {
                                     Atrás
                                 </Button>
                                 <Button
+                                    radius="xl"
+                                    class="font-semibold"
                                     disabled={submitting()}
                                     loading={submitting()}
                                     loadingText="Creando empresa…"
@@ -233,7 +248,7 @@ export const CreateCompany: Component = () => {
                             </div>
                         </div>
                     </Show>
-                </div>
+                </AuthCard>
             </div>
 
             <MfaStepUpDialog
