@@ -66,5 +66,5 @@ export type ProductComponentFormData = InferInput<typeof ProductComponentFormSch
 
 // Compile-Time Assertion: Ensures Valibot schema matches exactly the E2E contract interface
 type AssertProductValibot<T extends ProductBodyType> = T;
-const _checkProductFormData: AssertProductValibot<ProductFormData> = {} as any as ProductFormData;
+const _checkProductFormData: AssertProductValibot<ProductFormData> = {} as unknown as ProductFormData;
 void _checkProductFormData;

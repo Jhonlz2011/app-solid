@@ -1,5 +1,5 @@
 @import "tailwindcss";
-@plugin "tailwindcss-animate";
+@import "tw-animate-css";
 
 @theme {
   /* Mapeo limpio para Tailwind v4 a partir de tus variables de :root */

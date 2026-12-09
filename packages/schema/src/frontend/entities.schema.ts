@@ -1,5 +1,6 @@
-import { pipe, string, minLength, object, email, picklist, boolean, union, literal, array, number, optional, null_, forward, check, type InferInput } from 'valibot';
+import { pipe, string, minLength, object, email, picklist, boolean, union, literal, array, number, optional, nullable, forward, check, type InferInput } from 'valibot';
 import { TAX_ID_TYPES, TAX_ID_TYPES_FORM, PERSON_TYPES, TAX_REGIME_TYPES, SALARY_TYPES, CONTRACT_TYPES, BANK_ACCOUNT_TYPES } from '../enums';
+import { isValidEcuadorianCedulaStructure, isValidEcuadorianRucStructure } from './auth.schema';
 import type { EntityBodyType } from '../backend/entities.dto';
 
 // --- REUSABLE ENUM SCHEMAS ---
@@ -36,28 +37,28 @@ export const DepartmentFormSchema = object({
 
 export const JobTitleFormSchema = object({
     name: pipe(string(), minLength(1, 'El nombre es requerido')),
-    departmentId: optional(union([number(), null_()])),
+    departmentId: optional(nullable(number())),
 });
 
 export const EmployeeDetailsFormSchema = object({
-    departmentId: optional(union([number(), null_()])),
-    jobTitleId: optional(union([number(), null_()])),
-    reportsTo: optional(union([string(), null_()])),
-    hireDate: optional(union([string(), null_()])),
-    terminationDate: optional(union([string(), null_()])),
+    departmentId: optional(nullable(number())),
+    jobTitleId: optional(nullable(number())),
+    reportsTo: optional(nullable(string())),
+    hireDate: optional(nullable(string())),
+    terminationDate: optional(nullable(string())),
     contractType: optional(ContractTypeSchema),
     salaryType: optional(SalaryTypeSchema),
-    salaryBase: optional(union([number(), null_()])),
-    costPerHour: optional(union([number(), null_()])),
+    salaryBase: optional(nullable(number())),
+    costPerHour: optional(nullable(number())),
     accumulateThirteenth: optional(boolean()),
     accumulateFourteenth: optional(boolean()),
     accumulateReserveFunds: optional(boolean()),
-    iessCode: optional(union([string(), null_()])),
-    dependentsCount: optional(union([number(), null_()])),
-    bankName: optional(union([string(), null_()])),
-    bankAccountType: optional(union([BankAccountTypeSchema, null_()])),
-    bankAccountNumber: optional(union([string(), null_()])),
-    notes: optional(union([string(), null_()])),
+    iessCode: optional(nullable(string())),
+    dependentsCount: optional(nullable(number())),
+    bankName: optional(nullable(string())),
+    bankAccountType: optional(nullable(BankAccountTypeSchema)),
+    bankAccountNumber: optional(nullable(string())),
+    notes: optional(nullable(string())),
 });
 
 export const CarrierVehicleFormSchema = object({
@@ -99,16 +100,16 @@ export const EntityFormSchema = pipe(
     }),
     forward(
         check((input) => {
-            if (input.taxIdType === 'CEDULA') return /^\d{10}$/.test(input.taxId);
+            if (input.taxIdType === 'CEDULA') return isValidEcuadorianCedulaStructure(input.taxId);
             return true;
-        }, 'La Cédula debe tener 10 dígitos'),
+        }, 'Cédula ecuatoriana inválida (10 dígitos)'),
         ['taxId']
     ),
     forward(
         check((input) => {
-            if (input.taxIdType === 'RUC') return /^\d{13}$/.test(input.taxId);
+            if (input.taxIdType === 'RUC') return isValidEcuadorianRucStructure(input.taxId);
             return true;
-        }, 'El RUC debe tener 13 dígitos numéricos'),
+        }, 'RUC ecuatoriano inválido (13 dígitos)'),
         ['taxId']
     ),
     forward(

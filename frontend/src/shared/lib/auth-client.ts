@@ -1,4 +1,4 @@
-import { createAuthClient } from 'better-auth/solid';
+import { createAuthClient } from 'better-auth/client';
 import { organizationClient, usernameClient, twoFactorClient } from 'better-auth/client/plugins';
 import { getApiUrl } from '../config/runtime-env';
 

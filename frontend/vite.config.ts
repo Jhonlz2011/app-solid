@@ -1,19 +1,20 @@
 import { defineConfig } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
 import tailwindcss from '@tailwindcss/vite';
-import devtools from 'solid-devtools/vite';
-import tsconfigPaths from 'vite-tsconfig-paths';
-import compression from 'vite-plugin-compression';
+import { compression } from 'vite-plugin-compression2';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
   plugins: [
-    devtools(),
     tailwindcss(), // TailwindCSS debe ir antes de solidPlugin
     solidPlugin(),
-    tsconfigPaths(),
-    compression({ algorithm: 'brotliCompress', ext: '.br' }), // Alta compresión Brotli
-    compression({ algorithm: 'gzip', ext: '.gz' }), // Fallback Gzip
+    compression({
+      algorithms: ['brotliCompress', 'gzip'],
+      exclude: [/\.(br|gz)$/],
+      threshold: 1024,
+      skipIfLargerOrEqual: true,
+      deleteOriginalAssets: false,
+    }),
     VitePWA({
       strategies: 'injectManifest',
       srcDir: 'src',
@@ -90,6 +91,9 @@ export default defineConfig({
       }
     }),
   ],
+  resolve: {
+    tsconfigPaths: true,
+  },
   server: {
     port: 5173,
     host: true,
@@ -97,14 +101,16 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
-    // Optimización de cachés: Separar dependencias pesadas que no cambian en chunks dedicados
-    rollupOptions: {
+    // Optimización de cachés: Separar dependencias pesadas que no cambian en chunks dedicados (Rolldown codeSplitting)
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          'vendor-solid': ['solid-js', 'solid-js/web', 'solid-js/store'],
-          'vendor-tanstack': ['@tanstack/solid-query', '@tanstack/solid-router', '@tanstack/solid-form', '@tanstack/solid-table', '@tanstack/solid-virtual'],
-          'vendor-form': ['@tanstack/valibot-form-adapter', 'valibot'],
-          'vendor-kobalte': ['@kobalte/core'],
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-solid', test: /[\\/]node_modules[\\/]solid-js[\\/]/ },
+            { name: 'vendor-tanstack', test: /[\\/]node_modules[\\/]@tanstack[\\/]/ },
+            { name: 'vendor-form', test: /[\\/]node_modules[\\/]valibot[\\/]/ },
+            { name: 'vendor-kobalte', test: /[\\/]node_modules[\\/]@kobalte[\\/]/ },
+          ],
         },
       },
     },

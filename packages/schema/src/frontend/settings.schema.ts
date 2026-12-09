@@ -1,4 +1,4 @@
-import { pipe, string, minLength, object, email, picklist, boolean, union, literal, optional, nullable, regex, custom, type InferInput } from 'valibot';
+import { pipe, string, minLength, object, picklist, boolean, union, literal, optional, nullable, custom, type InferInput } from 'valibot';
 import { TaxRegimeTypeSchema } from './entities.schema';
 import { RucFormatSchema, EmailFormatSchema } from './auth.schema';
 

@@ -1,8 +1,7 @@
 
 /* @refresh reload */
 import { render } from 'solid-js/web';
-import { onMount, createEffect } from 'solid-js';
-import 'solid-devtools';
+import { createEffect } from 'solid-js';
 import './index.css';
 
 import { RouterApp } from './router';

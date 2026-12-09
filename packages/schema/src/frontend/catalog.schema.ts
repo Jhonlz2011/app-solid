@@ -54,19 +54,12 @@ export type CategoryFormData = InferInput<typeof CategoryFormSchema>;
 export type CategoryUpdateData = InferInput<typeof CategoryUpdateSchema>;
 export type CategoryAttributeEntry = InferInput<typeof CategoryAttributeEntrySchema>;
 
-// --- BRANDS & FAMILIES ---
+// --- BRANDS ---
 export const BrandFormSchema = object({
     name: pipe(string(), trim(), minLength(1, 'El nombre es requerido')),
     website: optional(nullable(string())),
 });
 export type BrandFormData = InferInput<typeof BrandFormSchema>;
-
-export const FamilyFormSchema = object({
-    name: pipe(string(), trim(), minLength(1, 'El nombre es requerido')),
-    categoryId: optional(nullable(number())),
-    description: optional(nullable(string())),
-});
-export type FamilyFormData = InferInput<typeof FamilyFormSchema>;
 
 // --- UNITS OF MEASURE (UOM) ---
 export const UomFormSchema = object({

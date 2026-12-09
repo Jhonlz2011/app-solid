@@ -1,4 +1,4 @@
-import { pipe, email, string, minLength, maxLength, trim, object, boolean, array, number, optional, nullable, union, literal, forward, check, type InferInput } from 'valibot';
+import { pipe, email, string, minLength, maxLength, trim, object, boolean, array, number, optional, nullable, union, literal, forward, check, partialCheck, type InferInput } from 'valibot';
 import { EmailFormatSchema, UsernameFormatSchema } from './auth.schema';
 
 export const UserCreateSchema = pipe(
@@ -30,20 +30,30 @@ export const UserCreateSchema = pipe(
 export type UserCreateData = InferInput<typeof UserCreateSchema>;
 
 // --- ACCEPT INVITATION SCHEMA ---
-export const AcceptInvitationSchema = object({
-    token: pipe(string(), minLength(10, 'Token de invitación inválido')),
-    email: pipe(string(), email('Correo electrónico inválido')),
-    password: pipe(
-        string(),
-        minLength(8, 'La contraseña debe tener al menos 8 caracteres'),
-        maxLength(128, 'La contraseña no puede exceder 128 caracteres')
-    ),
-    confirmPassword: pipe(
-        string(),
-        minLength(8, 'Confirma tu contraseña'),
-        maxLength(128, 'La contraseña no puede exceder 128 caracteres')
-    ),
-});
+export const AcceptInvitationSchema = pipe(
+    object({
+        token: pipe(string(), minLength(10, 'Token de invitación inválido')),
+        email: pipe(string(), email('Correo electrónico inválido')),
+        password: pipe(
+            string(),
+            minLength(8, 'La contraseña debe tener al menos 8 caracteres'),
+            maxLength(128, 'La contraseña no puede exceder 128 caracteres')
+        ),
+        confirmPassword: pipe(
+            string(),
+            minLength(8, 'Confirma tu contraseña'),
+            maxLength(128, 'La contraseña no puede exceder 128 caracteres')
+        ),
+    }),
+    forward(
+        partialCheck(
+            [['password'], ['confirmPassword']],
+            (input) => input.password === input.confirmPassword,
+            'Las contraseñas no coinciden'
+        ),
+        ['confirmPassword']
+    )
+);
 export type AcceptInvitationData = InferInput<typeof AcceptInvitationSchema>;
 
 // --- USER UPDATE SCHEMA (Admin edit) ---
@@ -56,10 +66,6 @@ export const UserUpdateSchema = object({
     email: optional(string()),
 });
 export type UserUpdateData = InferInput<typeof UserUpdateSchema>;
-
-// --- PASSWORD RESET (Admin) ---
-export const UserPasswordResetSchema = object({});
-export type UserPasswordResetData = InferInput<typeof UserPasswordResetSchema>;
 
 // --- ENTITY ASSIGNMENT ---
 export const UserAssignEntitySchema = object({
@@ -76,11 +82,7 @@ export const RoleCreateSchema = object({
 
 export type RoleCreateData = InferInput<typeof RoleCreateSchema>;
 
-export const RoleUpdateSchema = object({
-    name: pipe(string(), trim(), minLength(2, 'El nombre del rol debe tener al menos 2 caracteres')),
-    description: optional(nullable(string())),
-    permissionSlugs: optional(array(string())),
-});
+export const RoleUpdateSchema = RoleCreateSchema;
 export type RoleUpdateData = InferInput<typeof RoleUpdateSchema>;
 
 export const RolePermissionsUpdateSchema = object({

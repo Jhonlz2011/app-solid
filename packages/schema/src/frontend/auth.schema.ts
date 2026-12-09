@@ -1,4 +1,4 @@
-import { pipe, string, minLength, maxLength, trim, object, email, picklist, boolean, optional, regex, union, literal, check, type InferInput } from 'valibot';
+import { pipe, string, minLength, maxLength, trim, object, email, picklist, boolean, optional, regex, union, literal, check, forward, partialCheck, type InferInput } from 'valibot';
 import { SAAS_PLAN_IDS, TAX_REGIME_TYPES } from '../enums';
 import { RESERVED_SUBDOMAINS } from '../utils/resolve-slug';
 
@@ -108,14 +108,24 @@ export const ForgotPasswordSchema = object({
     email: EmailFormatSchema,
 });
 
-export const ResetPasswordSchema = object({
-    password: pipe(
-        string(),
-        minLength(8, 'Mínimo 8 caracteres'),
-        maxLength(128, 'Máximo 128 caracteres')
-    ),
-    confirmPassword: pipe(string(), minLength(1, 'Confirma tu contraseña')),
-});
+export const ResetPasswordSchema = pipe(
+    object({
+        password: pipe(
+            string(),
+            minLength(8, 'Mínimo 8 caracteres'),
+            maxLength(128, 'Máximo 128 caracteres')
+        ),
+        confirmPassword: pipe(string(), minLength(1, 'Confirma tu contraseña')),
+    }),
+    forward(
+        partialCheck(
+            [['password'], ['confirmPassword']],
+            (input) => input.password === input.confirmPassword,
+            'Las contraseñas no coinciden'
+        ),
+        ['confirmPassword']
+    )
+);
 
 // --- REGISTRATION STEP SCHEMAS ---
 export const RegisterStep1Schema = object({

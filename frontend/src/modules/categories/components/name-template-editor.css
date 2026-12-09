@@ -1,58 +1,53 @@
 /* ============================================================================
- * NameTemplateEditor — Quill 2 integration styles
+ * NameTemplateEditor — Native contenteditable template editor styles
  * Design system integration for inline attribute badges within the editor.
  * ============================================================================ */
 
-/* Quill container reset — integrate with design system */
 .ql-template-editor {
     position: relative;
 }
 
-.ql-template-editor .ql-editor {
+.template-editor-input {
     min-height: 38px;
     max-height: 120px;
     font-family: var(--font-mono, ui-monospace, 'Cascadia Code', 'Fira Code', monospace);
     font-size: 0.875rem;
     line-height: 1.75;
     padding: 0.36rem 0.75rem;
-    /* Corregido a las variables del @theme */
     border: 1px solid var(--color-border);
     border-radius: 0.75rem;
     background: var(--color-card-alt);
     color: var(--color-text);
-    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
     overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
 }
 
-/* Aplicando tu enfoque global de focus modificado para Quill */
-.ql-template-editor .ql-editor:focus {
+.template-editor-input:hover {
+    border-color: var(--color-border-strong);
+    background: var(--color-card);
+}
+
+.template-editor-input:focus {
     outline: none;
-    border-color: var(--color-primary);
-    /* Usamos color-mix para dar opacidad del 50% al anillo manteniendo compatibilidad */
-    box-shadow: 0 0 0 1px var(--color-bg), 0 0 0 3px color-mix(in srgb, var(--color-primary) 50%, transparent);
-}
-
-/* Remove Quill default toolbar */
-.ql-template-editor .ql-toolbar {
-    display: none;
-}
-
-/* Remove Quill default container border */
-.ql-template-editor .ql-container {
-    border: none;
-    font-family: inherit;
-    font-size: inherit;
+    border-color: color-mix(in srgb, var(--color-primary) 65%, transparent);
+    box-shadow:
+        0 0 0 1px var(--color-bg),
+        0 0 0 4px color-mix(in srgb, var(--color-primary) 25%, transparent);
 }
 
 /* Placeholder text */
-.ql-template-editor .ql-editor.ql-blank::before {
+.template-editor-input:empty::before {
+    content: attr(data-placeholder);
     font-style: normal;
     color: var(--color-muted);
     opacity: 0.6;
     font-size: 0.875rem;
+    pointer-events: none;
 }
 
-/* ── Attribute Badge Blot — Inline embed ──────────────────────────── */
+/* ── Attribute Badge Embed ─────────────────────────────────────────── */
 
 .ql-attribute-badge {
     display: inline-flex;
@@ -69,28 +64,11 @@
     vertical-align: baseline;
     line-height: 1.5;
     transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
-    
-    /* Corregido con color-mix para opacidad del 10% y 25% */
+
     background: color-mix(in srgb, var(--color-primary) 10%, transparent);
     color: var(--color-primary);
     border: 1px solid color-mix(in srgb, var(--color-primary) 25%, transparent);
 }
-
-.ql-template-editor .ql-editor:hover {
-  border-color: var(--color-border-strong);
-  background: var(--color-card);
-}
-
-.ql-template-editor .ql-editor:focus {
-  outline: none;
-  border-color: color-mix(in srgb, var(--color-primary) 65%, transparent);
-  
-  /* Implementación de tu anillo de enfoque global adaptado a la opacidad del botón */
-  box-shadow: 
-    0 0 0 1px var(--color-bg), 
-    0 0 0 4px color-mix(in srgb, var(--color-primary) 25%, transparent);
-}
-
 
 .ql-attribute-badge:hover {
     background: color-mix(in srgb, var(--color-primary) 18%, transparent);
@@ -102,7 +80,7 @@
     transform: scale(1.03);
 }
 
-/* Badge prefix icon */
+/* Badge prefix/suffix braces */
 .ql-attribute-badge::before {
     content: '{';
     opacity: 0.5;
@@ -116,7 +94,7 @@
 
 /* ── DnD Drop Indicator ──────────────────────────────────────────── */
 
-.ql-template-editor .ql-editor.drop-target {
+.template-editor-input.drop-target {
     border-color: var(--color-primary);
     background: color-mix(in srgb, var(--color-primary) 3%, transparent);
 }
