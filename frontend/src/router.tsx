@@ -38,7 +38,6 @@ import { ProfilePendingComponent } from './modules/profile/views/ProfilePage';
 const Dashboard = lazyRouteComponent(() => import('./modules/dashboard/views/Dashboard'));
 const NotFound = lazyRouteComponent(() => import('./shared/pages/NotFound'));
 const ProfilePage = lazyRouteComponent(() => import('./modules/profile/views/ProfilePage'));
-const CreateCompany = lazyRouteComponent(() => import('./modules/auth/pages/CreateCompany'));
 
 // --- ROOT ---
 const rootRoute = createRootRoute({
@@ -167,12 +166,6 @@ const profileRoute = createRoute({
   component: ProfilePage,
 });
 
-const createCompanyRoute = createRoute({
-  getParentRoute: () => layoutRoute,
-  path: '/create-company',
-  component: () => <CreateCompany />,
-});
-
 // Suppliers routes are now managed in suppliers.routes.tsx
 
 // --- ROUTE TREE ---
@@ -183,7 +176,6 @@ const routeTree = rootRoute.addChildren([
   authRoute,
   layoutRoute.addChildren([
     dashboardRoute,
-    createCompanyRoute,
     createSettingsRoutes(layoutRoute),
     profileRoute,
     createEmployeesRoutes(layoutRoute),

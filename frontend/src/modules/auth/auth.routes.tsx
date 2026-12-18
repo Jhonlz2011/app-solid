@@ -8,12 +8,13 @@ export const createAuthRoutes = (rootRoute: any) => {
         getParentRoute: () => rootRoute,
         id: 'auth-layout',
         beforeLoad: async ({ location }): Promise<{ postAuthDecision?: RoutingDecision }> => {
-            // Allow invitation acceptance, email verification & password recovery pages without auto-redirecting away
+            // Allow invitation acceptance, email verification, password recovery & create-company (which has its own auth guard)
             if (
                 location.pathname.includes('/accept-invitation') ||
                 location.pathname.includes('/verify-email') ||
                 location.pathname.includes('/reset-password') ||
-                location.pathname.includes('/forgot-password')
+                location.pathname.includes('/forgot-password') ||
+                location.pathname.startsWith('/create-company')
             ) {
                 return { postAuthDecision: undefined };
             }
@@ -124,9 +125,34 @@ export const createAuthRoutes = (rootRoute: any) => {
         component: lazyRouteComponent(() => import('./pages/ResetPassword')),
     });
 
+    const createCompanyRoute = createRoute({
+        getParentRoute: () => authRoute,
+        path: 'create-company',
+        validateSearch: (search: Record<string, unknown>) => {
+            return {
+                plan: (search.plan as string) || undefined,
+            };
+        },
+        beforeLoad: async () => {
+            const { actions } = await import('./store/auth.store');
+            const user = await actions.ensureSession({ forceCheck: true });
+            if (!user) {
+                throw redirect({
+                    to: '/login',
+                    search: { redirect: '/create-company' },
+                });
+            }
+            if (user.emailVerified === false) {
+                throw redirect({ to: '/verify-email', search: {} });
+            }
+        },
+        component: lazyRouteComponent(() => import('./pages/CreateCompany')),
+    });
+
     return authRoute.addChildren([
         loginRoute,
         registerRoute,
+        createCompanyRoute,
         verifyEmailRoute,
         acceptInvitationRoute,
         forgotPasswordRoute,

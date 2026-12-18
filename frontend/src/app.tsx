@@ -11,7 +11,7 @@ import { ThemeProvider, useTheme } from './contexts/ThemeContext';
 import { Toaster, toast } from 'solid-sonner';
 import { useRegisterSW } from 'virtual:pwa-register/solid';
 
-import { actions as authActions } from './modules/auth/store/auth.store';
+import { actions as authActions, markSessionHintActive } from './modules/auth/store/auth.store';
 import { brandingActions } from './modules/auth/store/branding.store';
 import { wasRecentlySynchronized } from './shared/hooks/useOnlineStatus';
 
@@ -19,7 +19,7 @@ import { wasRecentlySynchronized } from './shared/hooks/useOnlineStatus';
 if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);
     if (params.get('session') === 'true') {
-        localStorage.setItem('hasSession', 'true');
+        markSessionHintActive();
         params.delete('session');
         const newSearch = params.toString();
         const cleanUrl = window.location.pathname + (newSearch ? `?${newSearch}` : '') + window.location.hash;

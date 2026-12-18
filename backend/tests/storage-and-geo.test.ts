@@ -106,4 +106,41 @@ describe('Cloudflare GeoIP headers, Bun.randomUUIDv7, and Sharp 0.35.5 validatio
     expect((corruptErr as DomainError).status).toBe(400);
     expect((corruptErr as DomainError).code).toBe('VALIDATION_ERROR');
   });
+
+  it('offloads or strips OAuth data:image base64 avatars while preserving HTTPS URLs and rejecting oversized avatars', async () => {
+    // 1. Lightweight external HTTPS avatar URLs (e.g. Google / R2 CDN) pass through untouched
+    const googleUrl = 'https://lh3.googleusercontent.com/a/example-photo=s96-c';
+    expect(
+      await publicStorageService.offloadOAuthAvatarIfNeeded({ userId: 'user-1', image: googleUrl }),
+    ).toBe(googleUrl);
+
+    // 2. Unsafe schemes (javascript:, invalid data:) are stripped to null
+    expect(
+      await publicStorageService.offloadOAuthAvatarIfNeeded({ userId: 'user-1', image: 'javascript:alert(1)' }),
+    ).toBeNull();
+    expect(
+      await publicStorageService.offloadOAuthAvatarIfNeeded({ userId: 'user-1', image: 'data:text/html;base64,PHNjcmlwdD4=' }),
+    ).toBeNull();
+
+    // 3. Valid inline Microsoft Graph base64 avatar never leaks raw data: URI into DB when R2 is unconfigured
+    const pngBuffer = await sharp({
+      create: { width: 64, height: 64, channels: 4, background: { r: 37, g: 99, b: 235, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const dataUri = `data:image/png;base64,${pngBuffer.toString('base64')}`;
+    const result = await publicStorageService.offloadOAuthAvatarIfNeeded({ userId: 'user-1', image: dataUri });
+    expect(result === null || (typeof result === 'string' && result.startsWith('https://'))).toBe(true);
+
+    // 4. Direct avatar upload enforces 5MB max size before Sharp/R2
+    const hugeAvatar = Buffer.alloc(5 * 1024 * 1024 + 10);
+    let avatarErr: unknown;
+    try {
+      await publicStorageService.optimizeAndUploadUserAvatar({ userId: 'user-1', rawFileBuffer: hugeAvatar });
+    } catch (err) {
+      avatarErr = err;
+    }
+    expect(avatarErr).toBeInstanceOf(DomainError);
+    expect((avatarErr as DomainError).status).toBe(400);
+  });
 });

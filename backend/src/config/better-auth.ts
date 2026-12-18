@@ -19,6 +19,7 @@ import { RealtimeEvents } from '@app/schema/realtime-events';
 import { eq, and, asc, inArray, sql } from '@app/schema';
 import * as schema from '@app/schema/tables';
 import { emailService } from '../core/email';
+import { publicStorageService } from '../core/storage/public-storage.service';
 import { env } from './env';
 import { hashPassword, verifyPassword, verifyTurnstileToken } from '../core/security';
 import { DomainError } from '../core/errors';
@@ -412,6 +413,7 @@ export const auth = betterAuth({
         clientId: env.MICROSOFT_CLIENT_ID,
         clientSecret: env.MICROSOFT_CLIENT_SECRET,
         tenantId: env.MICROSOFT_TENANT_ID,
+        prompt: 'select_account',
         disableImplicitSignUp: true,
         mapProfileToUser: (profile) => {
           const rawEmail = profile.email || (profile as any).userPrincipalName || (profile as any).mail || '';
@@ -665,10 +667,17 @@ export const auth = betterAuth({
           const resolvedUsername = existingUsername?.trim()
             ? existingUsername
             : generateUsername(user.email, user.name);
+          const resolvedUserId = user.id || Bun.randomUUIDv7();
+          const normalizedImage = await publicStorageService.offloadOAuthAvatarIfNeeded({
+            userId: resolvedUserId,
+            image: user.image,
+          });
 
           return {
             data: {
               ...user,
+              id: resolvedUserId,
+              ...(normalizedImage !== undefined ? { image: normalizedImage } : {}),
               username: resolvedUsername,
               displayUsername: (user as any).displayUsername || user.name || resolvedUsername,
               emailVerified: (user as any).emailVerified === true,
@@ -677,6 +686,22 @@ export const auth = betterAuth({
         },
       },
       update: {
+        before: async (user) => {
+          if (typeof user.image === 'string' && user.image.trim().startsWith('data:')) {
+            const targetId = user.id || Bun.randomUUIDv7();
+            const normalizedImage = await publicStorageService.offloadOAuthAvatarIfNeeded({
+              userId: targetId,
+              image: user.image,
+            });
+            return {
+              data: {
+                ...user,
+                image: normalizedImage ?? null,
+              },
+            };
+          }
+          return { data: user };
+        },
         after: async (user) => {
           // Always invalidate cached security flags (isActive, twoFactorEnabled, emailVerified, mustChangePassword)
           await invalidateUserSecurityFlagsCache(user.id);

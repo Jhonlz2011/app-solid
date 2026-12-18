@@ -248,15 +248,22 @@ let plansPromise: Promise<GroupedPlan[]> | null = null;
 function fetchPlans(): Promise<GroupedPlan[]> {
     if (plansPromise) return plansPromise;
 
-    plansPromise = api.saas.plans.get()
+    const request = api.saas.plans.get()
         .then(({ data, error }) => {
-            if (error || !Array.isArray(data) || !data.length) return FALLBACK_PLANS;
+            if (error || !Array.isArray(data) || !data.length) {
+                plansPromise = null;
+                return cachedPlans;
+            }
             cachedPlans = groupApiPlans(data as unknown as ApiPlan[]);
             return cachedPlans;
         })
-        .catch(() => FALLBACK_PLANS);
+        .catch(() => {
+            plansPromise = null;
+            return cachedPlans;
+        });
 
-    return plansPromise;
+    plansPromise = request;
+    return request;
 }
 
 export function resolvePlanSummary(planId: SaasPlanId): PlanSummaryInfo {

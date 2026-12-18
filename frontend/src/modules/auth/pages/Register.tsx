@@ -11,13 +11,13 @@ import {
 } from '@app/schema/frontend';
 import { SAAS_PLAN_IDS, type SaasPlanId } from '@app/schema/enums';
 import { authApi } from '@modules/auth/api/auth.api';
-import { activateNewTenantAndRedirect } from '../utils/resolve-routing';
 import { actions, useAuth } from '@modules/auth/store/auth.store';
 import TextField from '@form/TextField';
 import Button from '@form/Button';
 import AuthCard from '../components/AuthCard';
 import OAuthButtons from '../components/OAuthButtons';
 import PasswordFieldWithMeter from '../components/PasswordFieldWithMeter';
+import CompanyOnboardingWizard from '../components/CompanyOnboardingWizard';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import { getFriendlyErrorMessage } from '@shared/utils/api-errors';
 import CompanyFields from '../components/CompanyFields';
@@ -27,7 +27,7 @@ import Turnstile, { type TurnstileHandle } from '@shared/ui/Turnstile';
 import CompanySummaryCard from '../components/CompanySummaryCard';
 import { createUsernameAvailabilityCheck, createEmailAvailabilityCheck } from '@shared/ui/form/validators/availability.validators';
 import { PlanSelector, resolvePlanSummary } from '../components/PlanSelector';
-import { Badge } from '@shared/ui/display/Badge';
+import { LogoutIcon } from '@icons/LogoutIcon';
 
 const DRAFT_STORAGE_KEY = 'zelys_register_draft_v1';
 
@@ -179,20 +179,6 @@ const Register: Component = () => {
         }
     });
 
-    // Auto-advance OAuth users directly to Company step once session hydrates
-    createEffect(() => {
-        if (isOAuthUser() && step() === 0) {
-            const u = auth.user();
-            if (u) {
-                step1Form.setFieldValue('fullName', u.name || u.username || '');
-                step1Form.setFieldValue('username', u.username || '');
-                step1Form.setFieldValue('email', u.email || '');
-                setStep(1);
-                toast.info(`¡Hola ${u.name || u.username || ''}! Completa los datos de tu empresa para comenzar.`);
-            }
-        }
-    });
-
     const handleCancelOAuth = async () => {
         try {
             clearDraft();
@@ -243,40 +229,13 @@ const Register: Component = () => {
         },
     }));
 
-    // ─── Final Submit ───
+    // ─── Final Submit (Standard Email + Password Registration) ───
     const handleFinalSubmit = async () => {
         const s1 = step1Form.state.values;
         const s2 = step2Form.state.values;
         setSubmitting(true);
         try {
             const turnstileToken = await turnstileRef!.getToken();
-
-            if (isOAuthUser()) {
-                await authApi.createCompany({
-                    slug: s2.slug,
-                    ruc: s2.ruc,
-                    businessName: s2.businessName,
-                    tradeName: s2.tradeName || undefined,
-                    businessType: s2.businessType || undefined,
-                    mainAddress: s2.mainAddress || undefined,
-                    obligadoContabilidad: s2.obligadoContabilidad || undefined,
-                    contribuyenteEspecial: s2.contribuyenteEspecial || undefined,
-                    taxRegimeType: s2.taxRegimeType || undefined,
-                    phone: s1.phone || undefined,
-                    cedula: s1.cedula || undefined,
-                    planId: selectedPlanId(),
-                    turnstileToken,
-                });
-
-                clearDraft();
-                toast.success('¡Empresa creada exitosamente!');
-
-                const navigatedLocally = await activateNewTenantAndRedirect(s2.slug);
-                if (navigatedLocally) {
-                    navigate({ to: '/dashboard', replace: true });
-                }
-                return;
-            }
 
             // Standard Email + Password Registration
             await authApi.register({
@@ -319,21 +278,44 @@ const Register: Component = () => {
         }
     };
 
-    const stepperSteps = () => isOAuthUser() ? ['Empresa', 'Plan', 'Confirmar'] : ['Usuario', 'Empresa', 'Plan', 'Confirmar'];
-    const currentStepIndex = () => isOAuthUser() ? Math.max(0, step() - 1) : step();
     const handleStepperJump = (displayIdx: number) => {
         if (submitting()) return;
-        const targetInternalStep = isOAuthUser() ? displayIdx + 1 : displayIdx;
-        if (targetInternalStep < step()) {
-            setStep(targetInternalStep);
+        if (displayIdx < step()) {
+            setStep(displayIdx);
         }
     };
 
     return (
+        <Show
+            when={!isOAuthUser()}
+            fallback={
+                <CompanyOnboardingWizard
+                    title="Configura tu empresa"
+                    subtitle={`¡Hola ${auth.user()?.name || auth.user()?.username || ''}! Completa los datos de tu negocio para activar tu espacio.`}
+                    initialPlanId={selectedPlanId()}
+                    initialValues={existingDraft?.step2}
+                    cancelLabel="Cancelar y salir"
+                    onCancel={handleCancelOAuth}
+                    onSuccess={() => clearDraft()}
+                    headerActions={
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            radius="xl"
+                            icon={<LogoutIcon class="size-3.5" />}
+                            onClick={handleCancelOAuth}
+                        >
+                            Salir
+                        </Button>
+                    }
+                />
+            }
+        >
         <AuthCard width={step() === 2 ? 'wide' : 'medium'}>
             <AuthStepper
-                steps={stepperSteps()}
-                current={currentStepIndex()}
+                steps={['Usuario', 'Empresa', 'Plan', 'Confirmar']}
+                current={step()}
                 onStepClick={handleStepperJump}
             />
 
@@ -561,18 +543,6 @@ const Register: Component = () => {
 
             {/* ─── STEP 2: Company ─── */}
             <Show when={step() === 1}>
-                <Show when={isOAuthUser()}>
-                    <div class="flex items-center justify-between gap-3 p-3 mb-4 rounded-xl bg-primary/10 border border-primary/20 text-primary text-xs font-medium">
-                        <div class="flex items-center gap-2 min-w-0">
-                            <span class="size-2 rounded-full bg-primary animate-pulse shrink-0" />
-                            <span class="truncate">Autenticado como <strong>{auth.user()?.email}</strong></span>
-                        </div>
-                        <Badge variant="primary" onClick={handleCancelOAuth} class="cursor-pointer hover:bg-primary/20 transition-colors text-[11px]">
-                            Salir
-                        </Badge>
-                    </div>
-                </Show>
-
                 <div class="mb-5">
                     <h2 class="text-xl sm:text-2xl font-bold text-heading tracking-tight">Datos de empresa</h2>
                     <p class="text-muted text-sm mt-1">Configura la información fiscal y comercial de tu negocio</p>
@@ -595,18 +565,9 @@ const Register: Component = () => {
                         />
 
                         <div class="flex items-center gap-3 mt-2 pt-4 border-t border-border">
-                            <Show
-                                when={!isOAuthUser()}
-                                fallback={
-                                    <Button variant="outline" radius="xl" type="button" onClick={handleCancelOAuth}>
-                                        Cancelar
-                                    </Button>
-                                }
-                            >
-                                <Button variant="outline" radius="xl" type="button" onClick={() => setStep(0)}>
-                                    Atrás
-                                </Button>
-                            </Show>
+                            <Button variant="outline" radius="xl" type="button" onClick={() => setStep(0)}>
+                                Atrás
+                            </Button>
                             <step2Form.Subscribe
                                 selector={(s) => ({
                                     isSubmitting: s.isSubmitting,
@@ -739,14 +700,15 @@ const Register: Component = () => {
                         class="font-semibold"
                         disabled={submitting()}
                         loading={submitting()}
-                        loadingText={isOAuthUser() ? 'Creando empresa…' : 'Creando cuenta…'}
+                        loadingText="Creando cuenta…"
                         onClick={handleFinalSubmit}
                     >
-                        {isOAuthUser() ? 'Crear y activar empresa' : 'Crear cuenta y verificar correo'}
+                        Crear cuenta y verificar correo
                     </Button>
                 </div>
             </Show>
         </AuthCard>
+        </Show>
     );
 };
 

@@ -14,9 +14,20 @@ const r2Client = new Bun.S3Client({
 });
 
 const MAX_LOGO_SIZE = 5 * 1024 * 1024; // 5MB
+const MAX_AVATAR_SIZE = 5 * 1024 * 1024; // 5MB
 const MAX_BG_SIZE = 10 * 1024 * 1024; // 10MB
 // Prevent decompression bombs (~6300x6300 px max) on RAM-constrained Droplets
 const MAX_INPUT_PIXELS = 40_000_000;
+const DATA_IMAGE_BASE64_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif|avif);base64,([A-Za-z0-9+/=\s]+)$/i;
+
+function isPublicR2Configured(): boolean {
+  return Boolean(
+    env.R2_ENDPOINT_PUBLIC &&
+    env.R2_ACCESS_KEY_ID_PUBLIC &&
+    env.R2_SECRET_ACCESS_KEY_PUBLIC &&
+    env.R2_BUCKET_NAME_PUBLIC,
+  );
+}
 
 function openSharp(rawFileBuffer: Buffer): Sharp {
   return sharp(rawFileBuffer, { limitInputPixels: MAX_INPUT_PIXELS });
@@ -137,6 +148,92 @@ export const publicStorageService = {
     const randomSuffix = Bun.randomUUIDv7().slice(-12);
     const key = `t/${slug}/products/${Date.now()}-${randomSuffix}.webp`;
     return uploadPublicWebp(key, optimizedBuffer);
+  },
+
+  /**
+   * Optimizes and uploads a user profile avatar (256x256 WebP) to Cloudflare R2 (`u/{userId}/avatar-{ts}.webp`).
+   * Shared by both OAuth photo offloading (Microsoft Graph base64) and future /profile avatar uploads.
+   */
+  optimizeAndUploadUserAvatar: async ({
+    userId,
+    rawFileBuffer,
+  }: {
+    userId: string;
+    rawFileBuffer: Buffer;
+  }) => {
+    if (rawFileBuffer.length === 0 || rawFileBuffer.length > MAX_AVATAR_SIZE) {
+      throw new DomainError('La foto de perfil excede el límite de 5MB o está vacía', 400, { code: 'VALIDATION_ERROR' });
+    }
+
+    let optimizedBuffer: Buffer;
+    try {
+      optimizedBuffer = await openSharp(rawFileBuffer)
+        .rotate() // Auto-orient based on EXIF metadata
+        .resize({
+          width: 256,
+          height: 256,
+          fit: 'cover',
+          position: 'attention',
+          withoutEnlargement: true,
+        })
+        .webp({ quality: 88 })
+        .toBuffer();
+    } catch (err) {
+      wrapSharpError(err);
+    }
+
+    const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const key = `u/${safeUserId}/avatar-${Date.now()}.webp`;
+    return uploadPublicWebp(key, optimizedBuffer);
+  },
+
+  /**
+   * Converts an OAuth inline base64 avatar (`data:image/...;base64,...`, e.g. from Microsoft Graph)
+   * into an optimized WebP hosted on Cloudflare R2.
+   * Never persists raw base64 blobs into PostgreSQL — falls back to `null` if R2 is unavailable or decoding fails.
+   */
+  offloadOAuthAvatarIfNeeded: async ({
+    userId,
+    image,
+  }: {
+    userId: string;
+    image?: string | null;
+  }): Promise<string | null | undefined> => {
+    if (image === undefined) return undefined;
+    if (image === null) return null;
+
+    const trimmed = image.trim();
+    if (!trimmed) return null;
+
+    // Keep lightweight external HTTPS URLs (e.g. Google profile photo or existing CDN URL) as-is
+    if (trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+
+    // Offload inline base64 data URIs (Microsoft Graph) to Cloudflare R2 WebP
+    const match = DATA_IMAGE_BASE64_RE.exec(trimmed);
+    if (!match) {
+      return null;
+    }
+
+    if (!isPublicR2Configured()) {
+      console.warn('[R2] Public R2 bucket not configured; skipping OAuth base64 avatar upload.');
+      return null;
+    }
+
+    try {
+      const rawBuffer = Buffer.from(match[1], 'base64');
+      if (rawBuffer.length === 0 || rawBuffer.length > MAX_AVATAR_SIZE) {
+        return null;
+      }
+      return await publicStorageService.optimizeAndUploadUserAvatar({
+        userId,
+        rawFileBuffer: rawBuffer,
+      });
+    } catch (err) {
+      console.warn('[R2] Failed to offload OAuth base64 avatar; falling back to initials:', err);
+      return null;
+    }
   },
 
   deleteObject: async (url: string) => {

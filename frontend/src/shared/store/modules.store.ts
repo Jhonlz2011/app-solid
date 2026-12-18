@@ -78,14 +78,25 @@ export const actions = {
         const currentTenant = user?.companySlug || null;
         const cacheKey = currentUserId ? `${currentUserId}:${currentTenant || 'global'}` : null;
 
+        // Users without an active company (e.g. OAuth onboarding / unlinked accounts) have no ERP menu tree;
+        // skip GET /api/modules/tree to avoid guaranteed 403 responses from tenantGuard.
+        if (!user?.companySlug && (!user?.companyId || user.companyId === 0)) {
+            setState({
+                modules: [],
+                isLoading: false,
+                error: null,
+                cachedKey: cacheKey,
+            });
+            return;
+        }
+
         // Reuse existing request if in progress
         if (fetchPromise) {
             return fetchPromise;
         }
 
-        // Skip if already loaded for the exact same user + tenant context
+        // Skip if already loaded for the exact same user + tenant context (even if the valid tree is empty)
         if (
-            state.modules.length > 0 &&
             !state.error &&
             cacheKey !== null &&
             state.cachedKey === cacheKey

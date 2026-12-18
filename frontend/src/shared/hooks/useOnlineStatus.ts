@@ -13,10 +13,14 @@ const [isOnline, setIsOnline] = createSignal(
 let reconnectGraceUntil = 0;
 const GRACE_PERIOD_MS = 5_000;
 
-// Heartbeat: check periódico de conectividad real
-let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-const HEARTBEAT_INTERVAL = 15_000; // 15 segundos
-const HEARTBEAT_TIMEOUT = 4_000;   // timeout del fetch
+// Heartbeat: check periódico de conectividad real con backoff progresivo (3s -> 6s -> 15s)
+let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+const HEARTBEAT_BACKOFF_MS = [3_000, 6_000, 15_000] as const;
+let heartbeatStep = 0;
+const HEARTBEAT_TIMEOUT = 4_000; // timeout del fetch
+
+// Single-flight verification before declaring global offline on a single failed fetch
+let failureVerifyPromise: Promise<boolean> | null = null;
 
 let isReconnecting = false;
 let lastSyncTime = 0;
@@ -103,21 +107,34 @@ function markOffline() {
 
 // ─── Heartbeat ─────────────────────────────────────────────────────────────
 
-function startHeartbeat() {
-  if (heartbeatTimer) return; // ya corriendo
-  heartbeatTimer = setInterval(async () => {
+function scheduleNextHeartbeat() {
+  if (heartbeatTimer || isOnline()) return;
+  const delay = HEARTBEAT_BACKOFF_MS[Math.min(heartbeatStep, HEARTBEAT_BACKOFF_MS.length - 1)];
+  heartbeatStep += 1;
+  heartbeatTimer = setTimeout(async () => {
+    heartbeatTimer = null;
+    if (isOnline()) return;
     const up = await checkConnectivity();
     if (up) {
       markOnline();
+    } else {
+      scheduleNextHeartbeat();
     }
-  }, HEARTBEAT_INTERVAL);
+  }, delay);
+}
+
+function startHeartbeat() {
+  if (heartbeatTimer) return; // ya corriendo
+  heartbeatStep = 0;
+  scheduleNextHeartbeat();
 }
 
 function stopHeartbeat() {
   if (heartbeatTimer) {
-    clearInterval(heartbeatTimer);
+    clearTimeout(heartbeatTimer);
     heartbeatTimer = null;
   }
+  heartbeatStep = 0;
 }
 
 // ─── Registro GLOBAL de listeners (se ejecuta al importar el módulo) ───────
@@ -140,6 +157,18 @@ if (typeof window !== 'undefined') {
     markOffline();
   });
 
+  // Al regresar a la pestaña (ej. vuelta de redirect OAuth Microsoft/Google),
+  // si quedó marcado offline por transición de red, verificar inmediatamente.
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !isOnline() && navigator.onLine) {
+        checkConnectivity().then((up) => {
+          if (up) markOnline();
+        });
+      }
+    });
+  }
+
   // Si arrancamos offline, iniciar heartbeat
   if (!navigator.onLine) {
     // Dar un tick para que los módulos se inicialicen
@@ -158,7 +187,7 @@ export function useOnlineStatus() {
 }
 
 /**
- * Permite cambiar el estado de conexión desde interceptores de red (Eden fetcher).
+ * Permite cambiar el estado de conexión explícitamente (ej. OfflineBanner "Reintentar" o respuesta HTTP exitosa).
  * Respeta el grace period post-reconexión para evitar flicker.
  */
 export function setOnlineStatus(online: boolean) {
@@ -169,6 +198,34 @@ export function setOnlineStatus(online: boolean) {
     if (Date.now() < reconnectGraceUntil) return;
     markOffline();
   }
+}
+
+/**
+ * Reporta un error de red en un fetch individual (ej. Eden fetcher).
+ * Evita falsos positivos de "Modo sin conexión" causados por aborts, resets HTTP/2 o fallos de un endpoint:
+ * - Si el navegador ya reporta `navigator.onLine === false`, marca offline de inmediato.
+ * - Si `navigator.onLine === true`, confirma contra `/api/health` (single-flight) antes de cambiar a offline.
+ */
+export function reportNetworkFailure(): void {
+  if (!isOnline()) return;
+  if (Date.now() < reconnectGraceUntil) return;
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    markOffline();
+    return;
+  }
+
+  if (failureVerifyPromise) return;
+  failureVerifyPromise = checkConnectivity()
+    .then((up) => {
+      if (!up && Date.now() >= reconnectGraceUntil) {
+        markOffline();
+      }
+      return up;
+    })
+    .finally(() => {
+      failureVerifyPromise = null;
+    });
 }
 
 /**

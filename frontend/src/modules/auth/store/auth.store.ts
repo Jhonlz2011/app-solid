@@ -140,6 +140,10 @@ const setSessionFlag = (active: boolean) => {
     }
 };
 
+export const markSessionHintActive = () => {
+    setSessionFlag(true);
+};
+
 const hydrateAuthenticatedSession = async () => {
     // Parallel: fetch user's organizations and full ERP profile simultaneously
     const [orgListRes, profile] = await Promise.all([

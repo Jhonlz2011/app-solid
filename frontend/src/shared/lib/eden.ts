@@ -10,7 +10,7 @@ export const clientId = (() => {
     }
 })();
 
-import { setOnlineStatus } from '@shared/hooks/useOnlineStatus';
+import { setOnlineStatus, reportNetworkFailure } from '@shared/hooks/useOnlineStatus';
 import { getApiUrl } from '../config/runtime-env';
 
 const rawBase = getApiUrl();
@@ -37,10 +37,12 @@ const customFetcher = (async (url: RequestInfo | URL, options?: RequestInit) => 
         }
         return response;
     } catch (error) {
-        // fetch() solo llega al catch con errores de red (TypeError: Failed to fetch),
-        // nunca con errores HTTP (4xx/5xx). Es seguro marcar offline aquí.
-        if (error instanceof TypeError) {
-            setOnlineStatus(false);
+        // Never treat explicitly aborted requests (step changes, debounced checks, timeouts) as offline
+        const isAborted = Boolean(options?.signal?.aborted)
+            || (error instanceof DOMException && error.name === 'AbortError');
+        if (!isAborted && error instanceof TypeError) {
+            // Confirm against /api/health before flipping global offline mode
+            reportNetworkFailure();
         }
         throw error;
     }
