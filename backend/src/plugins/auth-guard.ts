@@ -8,7 +8,7 @@ import {
 } from '../core/cache/auth-cache';
 import { adminDb, tenantStorage } from '../core/db';
 import { member, companies } from '@app/schema/tables';
-import { eq, asc } from '@app/schema';
+import { eq, asc, and } from '@app/schema';
 import { getTenantBySlug } from '../core/spa/spa-renderer.service';
 import { getIpAndUserAgent } from './ip';
 import { getUserAuthContext } from '../modules/rbac/rbac.permission.service';
@@ -128,17 +128,20 @@ export const authGuard = new Elysia({ name: 'auth-guard' })
     }
 
     // Portal fallback (only when no slug and no activeOrganizationId resolved):
-    // Resolve only if the user has exactly ONE active membership.
+    // Resolve only if the user has exactly ONE active membership in an active company.
     if (!resolvedCompanyId && !slug) {
-      const memberRows = await adminDb
-        .select({ orgId: member.organizationId, companyId: companies.id, status: member.status })
+      const activeMemberRows = await adminDb
+        .select({ orgId: member.organizationId, companyId: companies.id })
         .from(member)
         .innerJoin(companies, eq(companies.organization_id, member.organizationId))
-        .where(eq(member.userId, user.id))
+        .where(and(
+          eq(member.userId, user.id),
+          eq(member.status, 'ACTIVE'),
+          eq(companies.is_active, true),
+        ))
         .orderBy(asc(member.createdAt))
         .limit(2);
 
-      const activeMemberRows = memberRows.filter((row) => row.status === 'ACTIVE');
       if (activeMemberRows.length === 1) {
         resolvedCompanyId = activeMemberRows[0].companyId;
         resolvedOrganizationId = activeMemberRows[0].orgId;

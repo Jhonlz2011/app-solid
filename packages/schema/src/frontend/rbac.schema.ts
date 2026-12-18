@@ -62,8 +62,6 @@ export const UserUpdateSchema = object({
     isActive: boolean(),
     roleIds: pipe(array(number()), minLength(1, 'El usuario debe tener al menos un rol asignado')),
     entityId: optional(nullable(string())),
-    username: optional(string()),
-    email: optional(string()),
 });
 export type UserUpdateData = InferInput<typeof UserUpdateSchema>;
 

@@ -10,6 +10,8 @@ import { UserRolePicker } from './shared/UserRolePicker';
 
 export interface UserEditFormProps {
     formId?: string;
+    username: string;
+    email: string;
     defaultValues: UserUpdateData;
     roles: RoleType[];
     rolesLoading?: boolean;
@@ -71,12 +73,12 @@ export const UserEditForm: Component<UserEditFormProps> = (props) => {
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div class="p-3 bg-surface/50 rounded-xl border border-border/60">
                             <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">Nombre de usuario</p>
-                            <p class="text-sm font-semibold text-heading truncate mt-0.5">{props.defaultValues.username}</p>
+                            <p class="text-sm font-semibold text-heading truncate mt-0.5">{props.username}</p>
                         </div>
 
                         <div class="p-3 bg-surface/50 rounded-xl border border-border/60">
                             <p class="text-[10px] font-semibold uppercase tracking-wider text-muted">Correo electrónico</p>
-                            <p class="text-sm font-semibold text-heading truncate mt-0.5">{props.defaultValues.email}</p>
+                            <p class="text-sm font-semibold text-heading truncate mt-0.5">{props.email}</p>
                         </div>
                     </div>
                 </div>

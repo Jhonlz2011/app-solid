@@ -4,13 +4,34 @@ import { eq } from '@app/schema';
 import type { TenantBrandingType } from '@app/schema/backend';
 import { env } from '../../config/env';
 import { redis } from '../cache/redis';
-import { resolveSlugFromHost, getContrastColor, isHexColor, THEME_PRESETS, BRANDING_DEFAULTS } from '@app/schema/utils';
+import {
+    resolveSlugFromHost,
+    isHexColor,
+    BRANDING_DEFAULTS,
+    isSafeAssetUrl,
+    serializeBrandingCssVars,
+} from '@app/schema/utils';
 import { getTenantRouteMetadata } from '../../modules/settings/menu.service';
 
-// Cache in-memory in production with a TTL (e.g., 5 minutes)
+// Cache in-memory in production with a TTL (e.g., 5 minutes) + single-flight deduplication
 let cachedHtml: string | null = null;
 let lastHtmlFetchTime = 0;
+let inflightHtmlPromise: Promise<string> | null = null;
 const HTML_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutos
+const HTML_FETCH_TIMEOUT_MS = 5000;
+
+function resolveBlockedApiHostnames(): Set<string> {
+    const blocked = new Set<string>(['api.zelys.app']);
+    for (const candidate of [env.API_PUBLIC_URL, env.NODE_ENV === 'production' ? env.BETTER_AUTH_URL : undefined]) {
+        if (!candidate) continue;
+        try {
+            blocked.add(new URL(candidate).hostname.toLowerCase());
+        } catch {
+            /* ignore malformed URL */
+        }
+    }
+    return blocked;
+}
 
 // Database query caching for companies by slug (L1 short in-memory + L2 Redis for multi-replica coherence)
 interface TenantBrandingRow {
@@ -125,31 +146,34 @@ async function getRawHtml(): Promise<string> {
         return cachedHtml;
     }
 
+    if (inflightHtmlPromise) {
+        return inflightHtmlPromise;
+    }
+
     const baseUrl = env.FRONTEND_INTERNAL_URL;
     if (!baseUrl) {
         throw new Error('FRONTEND_INTERNAL_URL is not configured');
     }
 
-    const response = await fetch(`${baseUrl}/index.html`, {
-        headers: { 'X-Raw-Request': 'true' }
+    inflightHtmlPromise = (async () => {
+        const response = await fetch(`${baseUrl}/index.html`, {
+            headers: { 'X-Raw-Request': 'true' },
+            signal: AbortSignal.timeout(HTML_FETCH_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+            throw new Error(`Failed to fetch raw index.html from ${baseUrl}/index.html: ${response.statusText}`);
+        }
+        const html = await response.text();
+        if (env.NODE_ENV === 'production') {
+            cachedHtml = html;
+            lastHtmlFetchTime = Date.now();
+        }
+        return html;
+    })().finally(() => {
+        inflightHtmlPromise = null;
     });
-    if (!response.ok) {
-        throw new Error(`Failed to fetch raw index.html from ${baseUrl}/index.html: ${response.statusText}`);
-    }
-    const html = await response.text();
-    if (env.NODE_ENV === 'production') {
-        cachedHtml = html;
-        lastHtmlFetchTime = now;
-    }
-    return html;
-}
 
-// Helper to validate safe asset URLs (prevents javascript:, data:, quote/paren breakouts)
-function isSafeAssetUrl(url: string | null | undefined): url is string {
-    if (!url || typeof url !== 'string') return false;
-    const trimmed = url.trim();
-    if (!trimmed || /["'()\s<>\\]/.test(trimmed)) return false;
-    return trimmed.startsWith('https://') || (trimmed.startsWith('/') && !trimmed.startsWith('//'));
+    return inflightHtmlPromise;
 }
 
 // Helper: inject app-config JSON (deduplicated — uses callback to prevent $-pattern corruption)
@@ -162,6 +186,17 @@ function injectAppConfig(html: string, apiUrl: string, sseUrl: string): string {
         .replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
     const replacement = `\n<script id="app-config" type="application/json">\n  ${json}\n</script>\n</head>`;
     return html.replace('</head>', () => replacement);
+}
+
+// Helper: inject negative SSR signal when a tenant subdomain does not exist or is inactive
+function injectInvalidTenantSignal(html: string, slug: string): string {
+    const safeJson = JSON.stringify({ invalid: true, slug })
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e');
+    // Strip pre-JS branding fallback so stale localStorage branding of a deactivated tenant never flashes
+    const stripped = html.replace(/<script\s+src=["']\/branding-fallback\.js["']\s*><\/script>\s*/gi, '');
+    const tag = `\n<script id="tenant-data" type="application/json">\n  ${safeJson}\n</script>\n</head>`;
+    return stripped.replace('</head>', () => tag);
 }
 
 // Dedicated internal Elysia route handler (GET /_internal/spa) called by Caddy for tenant SSR branding
@@ -181,7 +216,8 @@ export async function serveSpa({ request, query, set }: { request: Request; quer
     const normalizedOriginalHost = originalHost.trim().toLowerCase().split(':')[0];
 
     // Never render SPA when accessed through the public API hostname (even with spoofed X-Original-Host)
-    if (rawHost === 'api.zelys.app' || normalizedOriginalHost === 'api.zelys.app') {
+    const blockedApiHostnames = resolveBlockedApiHostnames();
+    if (blockedApiHostnames.has(rawHost) || blockedApiHostnames.has(normalizedOriginalHost)) {
         set.status = 404;
         return { code: 'NOT_FOUND', message: 'Recurso no encontrado en el servidor API' };
     }
@@ -217,30 +253,13 @@ export async function serveSpa({ request, query, set }: { request: Request; quer
                 const primCol = isHexColor(company.primaryColor) ? company.primaryColor : BRANDING_DEFAULTS.primaryColor;
                 const secCol = isHexColor(company.themeColor) ? company.themeColor : BRANDING_DEFAULTS.themeColor;
 
-                const theme = THEME_PRESETS[secCol] || THEME_PRESETS['#64748b'];
-                const onPrimary = getContrastColor(primCol);
-                const onSecondary = getContrastColor(secCol);
-
                 let headInjections = '\n<!-- Pre-inyectado por Elysia SPA Renderer -->';
 
-                // 1. CSS Custom Properties for tenant styling
+                // 1. CSS Custom Properties for tenant styling (Single Source of Truth from @app/schema/utils)
                 headInjections += `
 <style id="tenant-branding">
   :root {
-    --primary: ${primCol};
-    --on-primary: ${onPrimary};
-    --secondary: ${secCol};
-    --on-secondary: ${onSecondary};
-    --bg-light-val: ${theme.bgLight};
-    --bg-dark-val: ${theme.bgDark};
-    --surface-light-val: ${theme.surfaceLight};
-    --surface-dark-val: ${theme.surfaceDark};
-    --card-light-val: ${theme.cardLight};
-    --card-dark-val: ${theme.cardDark};
-    --card-alt-light-val: ${theme.cardAltLight};
-    --card-alt-dark-val: ${theme.cardAltDark};
-    --border-light-val: ${theme.borderLight};
-    --border-dark-val: ${theme.borderDark};
+${serializeBrandingCssVars(primCol, secCol)}
   }
 </style>
 `;
@@ -322,13 +341,14 @@ export async function serveSpa({ request, query, set }: { request: Request; quer
 
                 // 5. Replace manifest link (NOT append) to avoid duplicate <link rel="manifest"> — PWA-01
                 const manifestTag = `<link rel="manifest" crossorigin="use-credentials" href="${escapeHtml(apiUrl)}/api/tenants/tenant-manifest?slug=${encodeURIComponent(company.slug)}" />`;
-                html = html.replace(/<link rel="manifest"[^>]*>/, () => manifestTag);
+                html = html.replace(/<link rel="manifest"[^>]*>/g, () => manifestTag);
 
                 // 6. Title tag dynamic replacement (escaped + callback to prevent $-pattern & XSS injection)
                 const titleText = escapeHtml(`${company.tradeName || company.businessName}`);
                 html = html.replace(/<title>.*?<\/title>/, () => `<title>${titleText}</title>`);
             } else {
-                // Tenant not found or inactive
+                // Tenant not found or inactive — inject negative signal so client purges any stale localStorage branding
+                html = injectInvalidTenantSignal(html, slug);
                 html = injectAppConfig(html, apiUrl, sseUrl);
             }
         } catch (dbError) {

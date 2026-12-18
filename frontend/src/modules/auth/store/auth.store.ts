@@ -9,7 +9,7 @@ import { connect, disconnect, enableReconnect } from "@shared/store/sse.store";
 import { broadcast, BroadcastEvents } from "@shared/store/broadcast.store";
 import { brandingActions, applyBranding, getSubdomain } from "./branding.store";
 import { ApiError, parseApiError } from "@shared/utils/api-errors";
-import { invalidateOrgCache, primeOrgCache, buildHandoffTargetUrl, getSafeRedirectPath, type BetterAuthOrg } from "../utils/resolve-routing";
+import { invalidateOrgCache, primeOrgCache, buildHandoffTargetUrl, getSafeRedirectPath, resolvePostAuthRouting, type BetterAuthOrg } from "../utils/resolve-routing";
 import { authApi } from '../api/auth.api';
 
 // Prevent multiple initStore() calls
@@ -37,6 +37,7 @@ export function isPublicAuthPath(pathname: string): boolean {
 
 // --- CONFIGURACIÓN ---
 const SESSION_FLAG_KEY = 'hasSession';
+const SESSION_HINT_COOKIE = 'zelys_session_hint';
 
 // Current session ID & active organization ID
 let currentSessionId: string | null = null;
@@ -102,9 +103,41 @@ const [state, setState] = createStore<AuthState>({
 
 // --- HELPERS ---
 
+const getParentCookieDomain = (): string | null => {
+    if (typeof window === 'undefined') return null;
+    const host = window.location.hostname.toLowerCase();
+    if (host === 'zelys.app' || host.endsWith('.zelys.app')) {
+        return '.zelys.app';
+    }
+    return null;
+};
+
+const hasSessionHint = (): boolean => {
+    if (typeof window === 'undefined') return false;
+    if (localStorage.getItem(SESSION_FLAG_KEY) === 'true') return true;
+    return typeof document !== 'undefined' && document.cookie.split('; ').some((c) => c === `${SESSION_HINT_COOKIE}=1`);
+};
+
 const setSessionFlag = (active: boolean) => {
+    if (typeof window === 'undefined') return;
     if (active) localStorage.setItem(SESSION_FLAG_KEY, 'true');
     else localStorage.removeItem(SESSION_FLAG_KEY);
+
+    if (typeof document !== 'undefined') {
+        const domain = getParentCookieDomain();
+        const domainAttr = domain ? `; Domain=${domain}` : '';
+        const secureAttr = window.location.protocol === 'https:' ? '; Secure' : '';
+        if (active) {
+            // Non-sensitive boolean UX hint shared across *.zelys.app subdomains (30 days)
+            document.cookie = `${SESSION_HINT_COOKIE}=1; Path=/; Max-Age=2592000; SameSite=Lax${domainAttr}${secureAttr}`;
+        } else {
+            document.cookie = `${SESSION_HINT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${domainAttr}${secureAttr}`;
+            if (domain) {
+                // Also clear host-only cookie if any existed
+                document.cookie = `${SESSION_HINT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secureAttr}`;
+            }
+        }
+    }
 };
 
 const hydrateAuthenticatedSession = async () => {
@@ -265,10 +298,12 @@ export const actions = {
 
             currentActiveOrgId = organizationId;
 
-            // Clear in-memory query cache when switching organizations to prevent cross-tenant data leaks
+            // Clear in-memory + persisted query cache & org cache when switching organizations to prevent cross-tenant data leaks
+            invalidateOrgCache();
             try {
-                const { queryClient } = await import('@shared/lib/queryClient');
+                const { queryClient, persister } = await import('@shared/lib/queryClient');
                 queryClient.clear();
+                await persister.removeClient();
             } catch (err) {
                 console.warn('[Auth] Error clearing queryClient on org switch:', err);
             }
@@ -293,6 +328,12 @@ export const actions = {
                 const { actions: moduleActions } = await import('@shared/store/modules.store');
                 moduleActions.setModules(profile.modules, user);
             }
+
+            // Invalidate TanStack Router route loaders so active views re-fetch under the new tenant
+            try {
+                const { router } = await import('@/router');
+                router.invalidate();
+            } catch {}
 
             return { success: true, user };
         } catch (error) {
@@ -373,7 +414,8 @@ export const actions = {
         const updatedUser = { ...state.user, ...updates };
         setState('user', updatedUser);
         if (shouldBroadcast) {
-            broadcast.emit(BroadcastEvents.PROFILE_UPDATE, { user: updatedUser });
+            // Strip SolidJS store proxy / non-serializable fields before BroadcastChannel.postMessage
+            broadcast.emit(BroadcastEvents.PROFILE_UPDATE, { user: sanitizeUser(updatedUser) });
         }
     },
 
@@ -443,29 +485,18 @@ export const actions = {
 
     /**
      * Ensures an authenticated session is active.
-     * Fast-paths if already authenticated in memory; checks session hints (localStorage or URL)
-     * before performing a network call to initSession.
+     * Fast-paths if already authenticated in memory; checks cross-subdomain session hint
+     * (shared parent-domain cookie or localStorage) before performing a network call.
      * Returns the authenticated user or null.
      */
     ensureSession: async (options?: { forceCheck?: boolean }): Promise<ProfileType | null> => {
         if (state.status === 'authenticated' && state.user) {
             return state.user;
         }
-        const hasSessionFlag = localStorage.getItem(SESSION_FLAG_KEY);
-        const hasSessionParam = typeof window !== 'undefined' && window.location.search.includes('session=true');
-        if (!options?.forceCheck && !hasSessionFlag && !hasSessionParam) {
+        if (!options?.forceCheck && !hasSessionHint()) {
             return null;
         }
         const restored = await actions.initSession();
-        if (restored && typeof window !== 'undefined' && window.location.search.includes('session=true')) {
-            try {
-                const cleanUrl = new URL(window.location.href);
-                cleanUrl.searchParams.delete('session');
-                const newSearch = cleanUrl.searchParams.toString();
-                const newPath = cleanUrl.pathname + (newSearch ? `?${newSearch}` : '') + cleanUrl.hash;
-                window.history.replaceState(window.history.state, '', newPath);
-            } catch {}
-        }
         return restored ? state.user : null;
     },
 
@@ -511,10 +542,12 @@ export const actions = {
 
         // WS: real-time profile update from another tab/device
         // sse.store dispatches CustomEvents for every incoming WS message.
-        // We filter by userId to only update our own user's data.
+        // Accept both `userId` and `id` (Better Auth & profile.service payload compatibility).
         window.addEventListener('user:profile_updated', (e: Event) => {
-            const { userId, username, email, name, image } = (e as CustomEvent).detail ?? {};
-            if (!state.user || String(state.user.id) !== String(userId)) return;
+            const detail = (e as CustomEvent).detail ?? {};
+            const targetUserId = detail.userId ?? detail.id;
+            if (!state.user || targetUserId === undefined || String(state.user.id) !== String(targetUserId)) return;
+            const { username, email, name, image } = detail;
             // Granular update — SolidJS only re-renders components that read these specific fields
             if (username !== undefined) setState('user', 'username', username);
             if (email !== undefined) setState('user', 'email', email);
@@ -541,10 +574,19 @@ export const actions = {
         // Cross-tab sync via centralized broadcast store (P0-4: replaces separate auth_sync BroadcastChannel)
         broadcast.on(BroadcastEvents.AUTH_LOGOUT, () => {
             currentSessionId = null;
+            currentActiveOrgId = null;
+            invalidateOrgCache();
+            setSessionFlag(false);
             // Only set status — don't clear user (causes sidebar flash).
             // The full-page reload below will reset all in-memory stores anyway.
             setState('status', 'unauthenticated');
             disconnect();
+            import('@shared/lib/queryClient')
+                .then(({ queryClient, persister }) => {
+                    queryClient.clear();
+                    return persister.removeClient();
+                })
+                .catch(() => {});
             // Navigate if still on a protected page
             if (!window.location.pathname.startsWith('/login')) {
                 window.location.href = '/login';
@@ -559,26 +601,43 @@ export const actions = {
                 setState('status', 'authenticated');
             });
             setSessionFlag(true);
+            invalidateOrgCache();
             enableReconnect();
             connect(currentSessionId);
             import('@shared/store/modules.store')
                 .then((m) => m.actions.fetchModules())
                 .catch(() => {});
-            // Navigate if still on the login page
-            // Preserve redirect param if present (e.g., /login?redirect=/suppliers → /suppliers)
+            // Navigate or refresh selector/hub if still on the login page
             if (window.location.pathname.startsWith('/login')) {
-                const { isGlobalPortalHost } = await import('@app/schema/utils');
+                const { isGlobalPortalHost, resolveSlugFromHost } = await import('@app/schema/utils');
                 const safePath = getSafeRedirectPath(window.location.search);
                 const isGlobal = isGlobalPortalHost(window.location.hostname);
-                if (isGlobal && data.user.companySlug) {
+                const currentSlug = resolveSlugFromHost(window.location.hostname);
+                const decision = await resolvePostAuthRouting(
+                    data.user,
+                    isGlobal,
+                    currentSlug,
+                    safePath,
+                    window.location.pathname,
+                );
+                if (decision.action === 'redirect-tenant') {
                     const organizations = await authClient.organization.list();
-                    const organization = organizations.data?.find((item) => item.slug === data.user.companySlug);
+                    const organization = organizations.data?.find((item) => item.slug === decision.slug);
                     if (organization?.slug) {
                         const handoff = await authApi.requestTenantHandoff(organization.id, organization.slug);
                         window.location.href = buildHandoffTargetUrl(handoff.redirectUrl, safePath);
+                        return;
                     }
-                } else {
+                } else if (decision.action === 'stay') {
                     window.location.href = safePath;
+                    return;
+                }
+                // For show-selector, no-organizations, or no-access, re-run route guards so Login renders the updated state
+                try {
+                    const { router } = await import('@/router');
+                    await router.invalidate();
+                } catch {
+                    window.location.reload();
                 }
             }
         });

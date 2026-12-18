@@ -74,8 +74,12 @@ const layoutRoute = createRoute({
     const { actions } = await import('./modules/auth/store/auth.store');
     const user = await actions.ensureSession({ forceCheck: true });
 
-    const { getSafeRedirectPath, resolvePostAuthRouting, executeAuthGuard } = await import('./modules/auth/utils/resolve-routing');
-    const safeTarget = getSafeRedirectPath(location.href);
+    const { getSafeRedirectPath, runPostAuthGuard } = await import('./modules/auth/utils/resolve-routing');
+    // Compute safeTarget AFTER ensureSession so consumed ?handoff= tickets are already stripped
+    const currentHref = typeof window !== 'undefined'
+      ? `${window.location.pathname}${window.location.search}${window.location.hash}`
+      : location.href;
+    const safeTarget = getSafeRedirectPath(currentHref);
 
     if (!user) {
       throw redirect({
@@ -88,14 +92,9 @@ const layoutRoute = createRoute({
       throw redirect({ to: '/verify-email', search: {} });
     }
 
-    const { isGlobalPortalHost, resolveSlugFromHost } = await import('@app/schema/utils');
-
-    const isGlobal = isGlobalPortalHost(window.location.hostname);
-    const currentSlug = resolveSlugFromHost(window.location.hostname);
-    const decision = await resolvePostAuthRouting(user, isGlobal, currentSlug, safeTarget, location.pathname);
-
-    await executeAuthGuard(decision, {
-      targetPath: safeTarget,
+    await runPostAuthGuard({
+      user,
+      targetCandidate: currentHref,
       currentPathname: location.pathname,
       isAuthPage: false,
       switchOrg: actions.switchOrganization,
@@ -121,16 +120,10 @@ const indexRoute = createRoute({
       throw redirect({ to: '/login' });
     }
 
-    const { isGlobalPortalHost, resolveSlugFromHost } = await import('@app/schema/utils');
-    const { resolvePostAuthRouting, executeAuthGuard, getSafeRedirectPath } = await import('./modules/auth/utils/resolve-routing');
-
-    const isGlobal = isGlobalPortalHost(window.location.hostname);
-    const currentSlug = resolveSlugFromHost(window.location.hostname);
-    const safeTarget = getSafeRedirectPath(location.href);
-
-    const decision = await resolvePostAuthRouting(user, isGlobal, currentSlug, safeTarget);
-    await executeAuthGuard(decision, {
-      targetPath: safeTarget,
+    const { runPostAuthGuard } = await import('./modules/auth/utils/resolve-routing');
+    await runPostAuthGuard({
+      user,
+      targetCandidate: location.href,
       currentPathname: location.pathname,
       isAuthPage: false,
       switchOrg: actions.switchOrganization,

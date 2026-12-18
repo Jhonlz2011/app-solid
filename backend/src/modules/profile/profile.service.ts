@@ -1,6 +1,6 @@
 import { adminDb } from '../../core/db';
 import { authUsers as users, companies, member, entities } from '@app/schema/tables';
-import { eq, and } from '@app/schema';
+import { eq, and, count } from '@app/schema';
 import type { ProfileEntityType } from '@app/schema/dto';
 import { getUserAuthContext } from '../rbac/rbac.permission.service';
 import { getMenuForUser } from '../settings/menu.service';
@@ -34,8 +34,8 @@ export async function getMe(
   const userIdStr = String(userId);
   const resolvedCompanyId = activeCompanyId || null;
 
-  // Run user lookup, member+entity+companySlug join, RBAC context, and entitlements in PARALLEL
-  const [user, memberRows, rbacContext, entitlements] = await Promise.all([
+  // Run user lookup, member+entity+companySlug join, RBAC context, entitlements, and (only for 0-org users) pending invitations count in PARALLEL
+  const [user, memberRows, rbacContext, entitlements, pendingInviteRows] = await Promise.all([
     adminDb.query.authUsers.findFirst({
       where: eq(users.id, userIdStr),
       columns: {
@@ -84,6 +84,17 @@ export async function getMe(
       : Promise.resolve({ roles: [] as string[], permissions: [] as string[] }),
     resolvedCompanyId
       ? getTenantEntitlements(resolvedCompanyId)
+      : Promise.resolve(null),
+    !resolvedCompanyId
+      ? adminDb
+          .select({ total: count() })
+          .from(member)
+          .innerJoin(companies, eq(companies.organization_id, member.organizationId))
+          .where(and(
+            eq(member.userId, userIdStr),
+            eq(member.status, 'PENDING'),
+            eq(companies.is_active, true),
+          ))
       : Promise.resolve(null),
   ]);
 
@@ -136,6 +147,7 @@ export async function getMe(
     planPeriodEnd: entitlements?.currentPeriodEnd ?? null,
     gracePeriodEndsAt: entitlements?.gracePeriodEndsAt ?? null,
     features: entitlements?.features ?? {},
+    ...(pendingInviteRows ? { pendingInvitationsCount: Number(pendingInviteRows[0]?.total ?? 0) } : {}),
   };
 }
 
@@ -181,7 +193,7 @@ export async function updateProfile(
 
   if (!updated) throw new AuthError('Usuario no encontrado');
 
-  broadcastToUser(userIdStr, RealtimeEvents.USER.PROFILE_UPDATED, { id: userIdStr, ...updateData });
+  broadcastToUser(userIdStr, RealtimeEvents.USER.PROFILE_UPDATED, { id: userIdStr, userId: userIdStr, ...updateData });
 
   return { success: true, user: updated } as const;
 }

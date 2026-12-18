@@ -96,7 +96,11 @@ export const createRoleModals = (parentRoute: any, basePath = 'role') => {
         path: `permissions`,
         beforeLoad: async () => {
             const { useAuth } = await import('@modules/auth/store/auth.store');
-            if (!useAuth().canEdit('roles') && !useAuth().canRead('roles')) {
+            const auth = useAuth();
+            const canViewPermissions =
+                auth.canRead('roles') || auth.canEdit('roles') ||
+                auth.canRead('permissions') || auth.canEdit('permissions');
+            if (!canViewPermissions) {
                 throw redirect({ to: parentRoute.fullPath });
             }
         },
@@ -119,7 +123,8 @@ export const createRoleModals = (parentRoute: any, basePath = 'role') => {
         path: `users`,
         beforeLoad: async () => {
             const { useAuth } = await import('@modules/auth/store/auth.store');
-            if (!useAuth().canRead('roles') && !useAuth().canRead('users')) {
+            const auth = useAuth();
+            if (!auth.canRead('roles')) {
                 throw redirect({ to: parentRoute.fullPath });
             }
         },

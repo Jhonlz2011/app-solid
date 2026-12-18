@@ -30,9 +30,9 @@ import {
     setUserEntity,
     checkUserEmail,
     resendUserInvitation,
+    revokeUserSessionFromRbac,
 } from './rbac.service';
-import { getActiveSessions, revokeSession } from '../auth/session.service';
-import { assertCanManageTargetUser, assertNotSuperadmin } from './rbac.permission.service';
+import { getActiveSessions } from '../auth/session.service';
 import { mfaStepUp } from '../../plugins/mfa-step-up';
 import {
     RoleBodySchema,
@@ -266,13 +266,9 @@ export const rbacRoutes = new Elysia({ prefix: '/rbac', tags: ['RBAC'] })
         response: t.Array(UserSessionResponseSchema),
     })
 
-    // Admin: revoke a specific session for a user
+    // Admin: revoke a specific session for a user (with membership, hierarchy, and audit log)
     .delete('/users/:id/sessions/:sessionId', async ({ params, currentUserId, currentCompanyId }) => {
-        if (params.id !== String(currentUserId)) {
-            await assertNotSuperadmin(params.id, currentCompanyId, 'revocar sesiones de');
-            await assertCanManageTargetUser(currentUserId, params.id, currentCompanyId, 'revocar sesiones de');
-        }
-        return await revokeSession(params.sessionId, params.id, currentCompanyId);
+        return await revokeUserSessionFromRbac(params.id, params.sessionId, currentUserId, currentCompanyId);
     }, {
         permission: 'users.update',
         params: t.Object({ id: t.String(), sessionId: t.String() }),

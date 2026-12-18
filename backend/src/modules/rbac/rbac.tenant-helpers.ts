@@ -4,10 +4,18 @@ import { authUsers, authRoles, authRolePermissions, entities, member } from '@ap
 import { eq, ne, and, inArray, or, type SQL } from '@app/schema';
 import { DomainError } from '../../core/errors';
 import { SYSTEM_ROLES } from '@app/schema/enums';
-import { getCachedMembership, resolveOrgIdFromCompany } from '../../core/cache/auth-cache';
+import {
+    getCachedMembership,
+    invalidateMembershipCache,
+    invalidateUserSecurityFlagsCache,
+    resolveOrgIdFromCompany,
+} from '../../core/cache/auth-cache';
 import {
     assertCallerContextCanManageRole,
     getUserAuthContext,
+    invalidateRolesListCache,
+    invalidateUserFacetsCache,
+    invalidateUserRbacCache,
 } from './rbac.permission.service';
 import {
     canCreateUser,
@@ -214,4 +222,23 @@ export async function checkCompanySeatQuota(
             { code: 'PLAN_LIMIT_EXCEEDED' }
         );
     }
+}
+
+/**
+ * Single DRY helper to invalidate all tenant-scoped RBAC, membership, facet, and role-list caches
+ * after any user membership or role mutation.
+ */
+export async function invalidateTenantMemberCaches(
+    userId: string,
+    organizationId: string,
+    companyId: number,
+    options?: { includeSecurityFlags?: boolean },
+): Promise<void> {
+    await Promise.all([
+        invalidateUserRbacCache(userId, companyId),
+        invalidateMembershipCache(organizationId, userId),
+        invalidateUserFacetsCache(companyId),
+        invalidateRolesListCache(companyId),
+        ...(options?.includeSecurityFlags ? [invalidateUserSecurityFlagsCache(userId)] : []),
+    ]);
 }

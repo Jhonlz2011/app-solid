@@ -1,4 +1,5 @@
-import { text, integer, boolean, timestamp, primaryKey, smallint, foreignKey, index, uniqueIndex, unique, uuid } from 'drizzle-orm/pg-core';
+import { text, integer, boolean, timestamp, primaryKey, smallint, foreignKey, index, uniqueIndex, unique, uuid, check } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import { pgTableV2, TZ, tenantPolicy } from '../utils';
 import { entities } from './entities';
 import { companies } from './config';
@@ -26,7 +27,7 @@ export const user = pgTableV2("user", {
     
     // Denormalized cache — updated by org switch hook. NOT the source of truth.
     // Source of truth: member.organizationId → organization → companies.organization_id
-    company_id: integer("company_id").references(() => companies.id),
+    company_id: integer("company_id").references(() => companies.id, { onDelete: 'set null' }),
     is_active: boolean("is_active").default(true),
     must_change_password: boolean("must_change_password").default(false).notNull(),
     last_login: timestamp("last_login", TZ),
@@ -114,6 +115,7 @@ export const member = pgTableV2("member", {
     uniqueIndex("idx_member_org_user").on(t.organizationId, t.userId),
     index("idx_member_user").on(t.userId),
     index("idx_member_org_status").on(t.organizationId, t.status),
+    check("member_status_check", sql`${t.status} IN ('ACTIVE', 'PENDING', 'SUSPENDED')`),
 ]);
 
 export const invitation = pgTableV2("invitation", {

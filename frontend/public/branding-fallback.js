@@ -5,9 +5,22 @@
 (function() {
   if (document.getElementById('tenant-branding')) return;
 
+  // If SSR explicitly marked this tenant as invalid/inactive, purge stale localStorage and abort
+  var ssrDataEl = document.getElementById('tenant-data');
+  if (ssrDataEl) {
+    try {
+      var ssrParsed = JSON.parse(ssrDataEl.textContent || '');
+      if (ssrParsed && ssrParsed.invalid === true) {
+        if (ssrParsed.slug) localStorage.removeItem('branding:' + ssrParsed.slug);
+        return;
+      }
+    } catch (e) {}
+  }
+
   var host = window.location.hostname;
   var slug = null;
   var ipRegex = /^[0-9.]+$/;
+  var reserved = ["api","in","www","cdn","admin","static","panel"];
 
   if (ipRegex.test(host) || host === 'localhost' || host === '127.0.0.1') {
     var params = new URLSearchParams(window.location.search);
@@ -15,12 +28,10 @@
   } else {
     var parts = host.split('.');
     if (host.includes('zelys.app')) {
-      if (parts.length > 2 && parts[0] !== 'api' && parts[0] !== 'in' && parts[0] !== 'www' && parts[0] !== 'panel' && parts[0] !== 'cdn') {
+      if (parts.length === 3 && reserved.indexOf(parts[0]) === -1) {
         slug = parts[0];
       }
-    } else if (parts.length > 1 && parts[parts.length - 1] === 'localhost') {
-      slug = parts[0];
-    } else if (parts.length > 2) {
+    } else if (parts.length === 2 && parts[1] === 'localhost' && reserved.indexOf(parts[0]) === -1) {
       slug = parts[0];
     }
   }
@@ -112,7 +123,7 @@
         return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
       };
       var l = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
-      return l > 0.179 ? '#0f172a' : '#ffffff';
+      return l > 0.185 ? '#000a23' : '#ffffff';
     };
 
     style.textContent =

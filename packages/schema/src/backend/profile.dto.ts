@@ -71,6 +71,7 @@ export const ProfileResponseSchema = Type.Object({
     entity: Type.Optional(ProfileEntityResponseSchema),
     sessionId: Type.String(),
     modules: Type.Optional(Type.Array(ModuleConfigSchema)),
+    pendingInvitationsCount: Type.Optional(Type.Number()),
 });
 
 export const UpdateProfileBodySchema = Type.Object({

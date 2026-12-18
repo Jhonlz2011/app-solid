@@ -1,6 +1,6 @@
 import { adminDb, withTenantContext } from '../../core/db';
-import { authUsers, authUserRoles, authRoles, entities, auditLogs, sessions, member } from '@app/schema/tables';
-import { eq, sql, count, and, inArray, ilike, or, asc, desc, type SQL } from '@app/schema';
+import { authUsers, authUserRoles, authRoles, entities, auditLogs, sessions, member, account } from '@app/schema/tables';
+import { eq, ne, sql, count, and, inArray, ilike, or, asc, desc, type SQL } from '@app/schema';
 import { cacheService } from '../../core/cache';
 import { DomainError } from '../../core/errors';
 import { isUserSuperadmin } from './rbac.permission.service';
@@ -49,7 +49,7 @@ export async function checkUserEmail(email: string, companyId: number) {
     }
 
     const memberRow = await adminDb
-        .select({ id: member.id })
+        .select({ id: member.id, status: member.status })
         .from(member)
         .where(and(
             eq(member.userId, existingUser.id),
@@ -65,12 +65,17 @@ export async function checkUserEmail(email: string, companyId: number) {
         };
     }
 
+    const rawStatus = memberRow[0].status;
+    const membershipStatus: 'ACTIVE' | 'PENDING' | 'SUSPENDED' =
+        rawStatus === 'PENDING' || rawStatus === 'SUSPENDED' ? rawStatus : 'ACTIVE';
+
     return {
         exists: true,
         username: existingUser.username,
         displayUsername: existingUser.displayUsername || undefined,
         name: existingUser.name || undefined,
         isAlreadyMember: true,
+        membershipStatus,
     };
 }
 
@@ -415,7 +420,7 @@ export async function getUsersByRole(roleId: number, companyId: number) {
     return usersInRole.map((u) => ({ ...u, username: u.username || u.name, image: u.image ?? null }));
 }
 
-/** Pre-flight check for hard delete. */
+/** Pre-flight check for unlinking / removing a user from the current organization. */
 export async function checkUserReferences(userId: string | number, companyId: number) {
     const userIdStr = String(userId);
     await requireTenantMembership(userIdStr, companyId, { active: false });
@@ -425,7 +430,7 @@ export async function checkUserReferences(userId: string | number, companyId: nu
         getTenantOrganizationId(companyId),
     ]);
 
-    const [rolesResult, sessionsResult] = await Promise.all([
+    const [rolesResult, sessionsResult, otherMembershipsResult, accountsResult, targetUser] = await Promise.all([
         withTenantContext({ companyId }, async (tx) => tx
             .select({ count: count() })
             .from(authUserRoles)
@@ -439,13 +444,39 @@ export async function checkUserReferences(userId: string | number, companyId: nu
                 eq(sessions.userId, userIdStr),
                 eq(sessions.activeOrganizationId, orgId),
             )),
+        adminDb.select({ count: count() })
+            .from(member)
+            .where(and(
+                eq(member.userId, userIdStr),
+                ne(member.organizationId, orgId),
+            )),
+        adminDb.select({ count: count() })
+            .from(account)
+            .where(eq(account.userId, userIdStr)),
+        adminDb.query.authUsers.findFirst({
+            where: eq(authUsers.id, userIdStr),
+            columns: { emailVerified: true, last_login: true },
+        }),
     ]);
 
     const rolesCount = Number(rolesResult[0]?.count ?? 0);
     const activeSessionsCount = Number(sessionsResult[0]?.count ?? 0);
+    const otherMembershipsCount = Number(otherMembershipsResult[0]?.count ?? 0);
+    const accountsCount = Number(accountsResult[0]?.count ?? 0);
     const total = rolesCount + activeSessionsCount;
+    const isMultiOrg = otherMembershipsCount > 0;
+    const hasActivatedAccount = Boolean(targetUser?.emailVerified || targetUser?.last_login || accountsCount > 0);
+    const willPurgeStubAccount = !isMultiOrg && !hasActivatedAccount;
 
-    return { roles: rolesCount, activeSessions: activeSessionsCount, total, canDelete: !isSuper };
+    return {
+        roles: rolesCount,
+        activeSessions: activeSessionsCount,
+        total,
+        canDelete: !isSuper,
+        isMultiOrg,
+        hasActivatedAccount,
+        willPurgeStubAccount,
+    };
 }
 
 /** Get paginated audit log for a specific user. */

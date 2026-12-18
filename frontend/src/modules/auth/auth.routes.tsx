@@ -19,7 +19,8 @@ export const createAuthRoutes = (rootRoute: any) => {
             }
 
             const { actions } = await import('./store/auth.store');
-            const user = await actions.ensureSession();
+            const isEntryAuthPage = location.pathname.startsWith('/login') || location.pathname.startsWith('/register');
+            const user = await actions.ensureSession({ forceCheck: isEntryAuthPage });
             if (!user) return { postAuthDecision: undefined };
 
             // If an authenticated user with an existing company visits /register, route to /create-company
@@ -27,16 +28,10 @@ export const createAuthRoutes = (rootRoute: any) => {
                 throw redirect({ to: '/create-company' });
             }
 
-            const { isGlobalPortalHost, resolveSlugFromHost } = await import('@app/schema/utils');
-            const { resolvePostAuthRouting, getSafeRedirectPath, executeAuthGuard } = await import('./utils/resolve-routing');
-
-            const isGlobal = isGlobalPortalHost(window.location.hostname);
-            const currentSlug = resolveSlugFromHost(window.location.hostname);
-            const safeTarget = getSafeRedirectPath(location.search);
-
-            const decision = await resolvePostAuthRouting(user, isGlobal, currentSlug, safeTarget);
-            await executeAuthGuard(decision, {
-                targetPath: safeTarget,
+            const { runPostAuthGuard } = await import('./utils/resolve-routing');
+            const decision = await runPostAuthGuard({
+                user,
+                targetCandidate: location.search,
                 currentPathname: location.pathname,
                 isAuthPage: true,
                 switchOrg: actions.switchOrganization,

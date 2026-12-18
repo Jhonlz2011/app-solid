@@ -3,6 +3,8 @@
  * Shared across Router loaders, hover prefetches, next-page prefetches, and UI components.
  */
 import { createQuery, keepPreviousData, queryOptions, useQueryClient } from '@tanstack/solid-query';
+import { safeParse } from 'valibot';
+import { EmailFormatSchema } from '@app/schema/frontend';
 import { STALE_TIME, GC_TIME } from '@shared/constants/cache.constants';
 import { rbacKeys, normalizeUsersFilters } from './users.keys';
 import { usersApi } from './users.api';
@@ -253,7 +255,7 @@ export function useUserAuditLog(userId: () => string | null | undefined, page: (
 export function useCheckUserEmail(email: () => string | undefined, enabled: () => boolean = () => true) {
     return createQuery(() => {
         const rawEmail = email()?.trim().toLowerCase() ?? '';
-        const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail);
+        const isValidEmail = rawEmail.length > 0 && safeParse(EmailFormatSchema, rawEmail).success;
 
         return {
             queryKey: ['rbac', 'users', 'check-email', rawEmail],

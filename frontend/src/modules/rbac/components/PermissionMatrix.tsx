@@ -155,13 +155,16 @@ export const PermissionMatrix: Component<PermissionMatrixProps> = (props) => {
         categorizedGroups().flatMap(c => c.modules.map(m => m.module))
     );
 
-    // Auto-expand matched modules while searching
+    // Auto-expand matched modules while searching; collapse only on non-empty → empty transitions
+    let prevHadSearch = false;
     createEffect(() => {
-        if (search().trim().length > 0) {
+        const hasSearch = search().trim().length > 0;
+        if (hasSearch) {
             setExpandedModules(new Set<string>(visibleModuleNames()));
-        } else {
+        } else if (prevHadSearch) {
             setExpandedModules(new Set<string>());
         }
+        prevHadSearch = hasSearch;
     });
 
     const toggleExpand = (module: string) => {

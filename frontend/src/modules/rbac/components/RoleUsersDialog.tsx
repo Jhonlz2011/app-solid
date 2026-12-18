@@ -24,6 +24,8 @@ import {
     useRemoveUserFromRole,
     useAssignUserRoles,
 } from '../data/users.mutations';
+import { useAuth } from '@/modules/auth/store/auth.store';
+import { isSuperadminRole } from '../utils/rbac.helpers';
 import type { RoleUserType } from '@app/schema/dto';
 
 // =============================================================================
@@ -42,12 +44,15 @@ export interface RoleUsersDialogProps {
 // =============================================================================
 
 export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
+    const auth = useAuth();
     const params = useParams({ strict: false }) as () => { roleId?: string };
     const { close, navigateAway } = useSheetNavigation(props);
 
     const resolvedRoleId = () => props.roleId ?? (params()?.roleId ? Number(params().roleId) : null);
     const roleQuery = useRole(resolvedRoleId);
     const resolvedRoleName = () => props.roleName || roleQuery.data?.name || 'Rol';
+    const canAssignUsers = () => auth.canEdit('users') && auth.canRead('users') && !isSuperadminRole(resolvedRoleName());
+    const canRemoveUsers = () => auth.canEdit('users') && !isSuperadminRole(resolvedRoleName());
 
     // ── Queries ───────────────────────────────────────────────────────────
     const queryClient = useQueryClient();
@@ -83,7 +88,7 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
         page: 1,
         limit: 50,
     });
-    const allUsersQuery = useUsers(allUsersFilters, () => showAddPanel());
+    const allUsersQuery = useUsers(allUsersFilters, () => showAddPanel() && canAssignUsers());
 
     // ── Derived ──────────────────────────────────────────────────────────
     const roleUsers = () => roleUsersQuery.data ?? [];
@@ -170,7 +175,7 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
                             placeholder="Buscar usuarios asignados..."
                             class="flex-1"
                         />
-                        <Show when={resolvedRoleName() !== 'superadmin'}>
+                        <Show when={canAssignUsers()}>
                             <Button
                                 variant={showAddPanel() ? 'secondary' : 'default'}
                                 size="sm"
@@ -261,7 +266,7 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
                                                 <div class="text-sm font-medium text-text truncate">{user.username}</div>
                                                 <div class="text-xs text-muted truncate">{user.email}</div>
                                             </div>
-                                            <Show when={resolvedRoleName() !== 'superadmin'}>
+                                            <Show when={canRemoveUsers()}>
                                                 <Button
                                                     variant="ghost"
                                                     size="icon_md"

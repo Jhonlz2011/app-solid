@@ -31,16 +31,34 @@ function userOnSettled(queryClient: ReturnType<typeof useQueryClient>) {
     };
 }
 
-/** Apply is_active change to all cached user lists (optimistic) */
+/** Resolves RoleType objects from cached roles list so optimistic updates match UserListItemType['roles'] */
+function resolveCachedRoles(
+    queryClient: ReturnType<typeof useQueryClient>,
+    roleIds: number[],
+): Array<{ id: number; name: string }> | undefined {
+    const allRoles = queryClient.getQueryData<RoleType[]>(rbacKeys.roles());
+    if (!allRoles || allRoles.length === 0) return undefined;
+    const roleMap = new Map(allRoles.map((r) => [r.id, r]));
+    const resolved: Array<{ id: number; name: string }> = [];
+    for (const id of roleIds) {
+        const match = roleMap.get(id);
+        if (!match) return undefined;
+        resolved.push({ id: match.id, name: match.name });
+    }
+    return resolved;
+}
+
+/** Apply is_active and membershipStatus change to all cached user lists (optimistic) */
 function applyIsActiveToCache(
     queryClient: ReturnType<typeof useQueryClient>,
     ids: string[],
     isActive: boolean
 ) {
+    const membershipStatus = isActive ? 'ACTIVE' : 'SUSPENDED';
     queryClient.setQueriesData<CacheShape<UserListItemType>>({ queryKey: rbacKeys.lists() }, (old) => {
         if (!old) return old;
         return ids.reduce<CacheShape<UserListItemType>>(
-            (acc, id) => updateCacheItem(acc, { id, isActive } as unknown as UserListItemType) ?? acc,
+            (acc, id) => updateCacheItem(acc, { id, isActive, membershipStatus } as unknown as UserListItemType) ?? acc,
             old
         );
     });
@@ -162,10 +180,13 @@ export function useAssignUserRoles() {
             await queryClient.cancelQueries({ queryKey: rbacKeys.lists() });
             const previousLists = queryClient.getQueriesData({ queryKey: rbacKeys.lists() });
 
-            queryClient.setQueriesData<CacheShape<UserListItemType>>({ queryKey: rbacKeys.lists() }, (old) => {
-                if (!old) return old;
-                return updateCacheItem(old, { id: userId, roleIds } as unknown as UserListItemType);
-            });
+            const resolvedRoles = resolveCachedRoles(queryClient, roleIds);
+            if (resolvedRoles) {
+                queryClient.setQueriesData<CacheShape<UserListItemType>>({ queryKey: rbacKeys.lists() }, (old) => {
+                    if (!old) return old;
+                    return updateCacheItem(old, { id: userId, roles: resolvedRoles } as unknown as UserListItemType);
+                });
+            }
 
             return { previousLists };
         },
@@ -279,17 +300,32 @@ export function useUpdateUser() {
             const previousUser = queryClient.getQueryData(rbacKeys.user(id));
             const previousLists = queryClient.getQueriesData({ queryKey: rbacKeys.lists() });
 
-            if (previousUser) {
-                queryClient.setQueryData(rbacKeys.user(id), (old: unknown) => {
-                    if (!old || typeof old !== 'object') return old;
-                    return { ...old as object, ...updates };
-                });
+            const resolvedRoles = updates.roleIds ? resolveCachedRoles(queryClient, updates.roleIds) : undefined;
+            const optimisticPatch: Record<string, unknown> = {};
+            if (updates.isActive !== undefined) {
+                optimisticPatch.isActive = updates.isActive;
+                optimisticPatch.membershipStatus = updates.isActive ? 'ACTIVE' : 'SUSPENDED';
+            }
+            if (resolvedRoles) {
+                optimisticPatch.roles = resolvedRoles;
+            }
+            if (updates.entityId === null) {
+                optimisticPatch.entity = null;
             }
 
-            queryClient.setQueriesData<CacheShape<UserListItemType>>({ queryKey: rbacKeys.lists() }, (old) => {
-                if (!old) return old;
-                return updateCacheItem(old, { id, ...updates } as unknown as UserListItemType);
-            });
+            if (Object.keys(optimisticPatch).length > 0) {
+                if (previousUser) {
+                    queryClient.setQueryData(rbacKeys.user(id), (old: unknown) => {
+                        if (!old || typeof old !== 'object') return old;
+                        return { ...(old as object), ...optimisticPatch };
+                    });
+                }
+
+                queryClient.setQueriesData<CacheShape<UserListItemType>>({ queryKey: rbacKeys.lists() }, (old) => {
+                    if (!old) return old;
+                    return updateCacheItem(old, { id, ...optimisticPatch } as unknown as UserListItemType);
+                });
+            }
 
             return { previousUser, previousLists };
         },

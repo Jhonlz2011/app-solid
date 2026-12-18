@@ -186,9 +186,15 @@ export function getSafeRedirectPath(
             return '/dashboard';
         }
 
+        // Strip transient auth handoff/session query params so expired tickets are never re-injected
+        url.searchParams.delete('handoff');
+        url.searchParams.delete('session');
+        const cleanedSearch = url.searchParams.toString();
+        const searchStr = cleanedSearch ? `?${cleanedSearch}` : '';
+
         // Always resolve to the canonical route (e.g. /clientes or /pacientes -> /clients)
         const canonical = toRealPath(pathOnly);
-        return `${canonical}${url.search}${url.hash}`;
+        return `${canonical}${searchStr}${url.hash}`;
     } catch {
         return '/dashboard';
     }
@@ -212,9 +218,10 @@ export async function executeAuthGuard(
             if (options.currentPathname.includes('/register')) return;
             throw redirect({ to: '/register' });
 
+        case 'no-organizations':
         case 'show-selector':
         case 'no-access':
-            if (options.isAuthPage) return; // Allow /login to render tenant selector
+            if (options.isAuthPage) return; // Allow /login to render org hub / tenant selector / denial
             throw redirect({ to: '/login' });
 
         case 'redirect-tenant':
@@ -260,6 +267,7 @@ export async function executeAuthNavigation(
             await navigateSafely(options.safePath, { replace: true });
             return true;
 
+        case 'no-organizations':
         case 'show-selector':
         case 'no-access':
             return false;
@@ -275,6 +283,7 @@ export type RoutingDecision =
     | { action: 'show-selector'; tenants: DiscoverTenantItemType[] }
     | { action: 'redirect-tenant'; slug: string; path: string }
     | { action: 'onboard' }
+    | { action: 'no-organizations' }
     | { action: 'stay'; organizationId?: string }
     | { action: 'no-access'; currentSlug: string; tenants: DiscoverTenantItemType[] };
 
@@ -349,9 +358,14 @@ export async function resolvePostAuthRouting(
     // GLOBAL PORTAL (in.zelys.app, localhost) — show selector, fast-path or onboarding
     // ══════════════════════════════════════════════════════════════════════
 
-    // Case 0: No organizations on global portal → onboarding required
+    // Case 0: No active organizations on global portal
+    // - Users actively in /register (e.g. new OAuth sign-up) continue onboarding wizard.
+    // - Existing/unlinked users landing on /login or protected routes see the "No active organizations" hub.
     if (orgs.length === 0) {
-        return { action: 'onboard' };
+        if (currentPathname?.includes('/register')) {
+            return { action: 'onboard' };
+        }
+        return { action: 'no-organizations' };
     }
 
     // Case 2: Multiple orgs → show selector
@@ -366,6 +380,39 @@ export async function resolvePostAuthRouting(
 
     // Default: stay on current page
     return { action: 'stay' };
+}
+
+/**
+ * Single DRY post-auth route guard pipeline shared by `auth.routes.tsx` and `router.tsx`.
+ */
+export async function runPostAuthGuard(options: {
+    user: { companySlug?: string | null };
+    targetCandidate?: string | Record<string, unknown> | (() => Record<string, unknown>) | null;
+    currentPathname: string;
+    isAuthPage: boolean;
+    switchOrg: (orgId: string) => Promise<any>;
+}): Promise<RoutingDecision> {
+    const { isGlobalPortalHost, resolveSlugFromHost } = await import('@app/schema/utils');
+    const isGlobal = isGlobalPortalHost(window.location.hostname);
+    const currentSlug = resolveSlugFromHost(window.location.hostname);
+    const safeTarget = getSafeRedirectPath(options.targetCandidate);
+
+    const decision = await resolvePostAuthRouting(
+        options.user,
+        isGlobal,
+        currentSlug,
+        safeTarget,
+        options.currentPathname,
+    );
+
+    await executeAuthGuard(decision, {
+        targetPath: safeTarget,
+        currentPathname: options.currentPathname,
+        isAuthPage: options.isAuthPage,
+        switchOrg: options.switchOrg,
+    });
+
+    return decision;
 }
 
 // ============================================================================

@@ -1,12 +1,13 @@
 import { adminDb, withTenantContext, type Tx } from '../../core/db';
-import { authUsers, authUserRoles, authRoles, member, companies } from '@app/schema/tables';
-import { eq, ne, sql, and, inArray } from '@app/schema';
+import { authUsers, authUserRoles, authRoles, member, companies, account, verification } from '@app/schema/tables';
+import { eq, ne, sql, and, inArray, asc } from '@app/schema';
 import { invalidateMembershipCache, invalidateUserSecurityFlagsCache } from '../../core/cache/auth-cache';
 import { DomainError } from '../../core/errors';
 import { broadcastToTenant, broadcastToUser } from '../../core/sse/events';
 import { RealtimeEvents } from '@app/schema/realtime-events';
 import { SYSTEM_ROLES } from '@app/schema/enums';
 import { auth, resolveTenantUrl } from '../../config/better-auth';
+import { revokeSession } from '../auth/session.service';
 import {
     invalidateUserRbacCache,
     invalidateUsersRbacCache,
@@ -33,6 +34,7 @@ import {
     assertEntityBelongsToCompany,
     checkCompanySeatQuota,
     getTenantOrganizationId,
+    invalidateTenantMemberCaches,
     requireTenantMembership,
 } from './rbac.tenant-helpers';
 
@@ -230,10 +232,10 @@ export async function removeUserFromRole(
     return { success: true };
 }
 
-/** Update user details (scoped to company context: roles, entity link, and status). */
+/** Update user details (scoped to company context: roles, entity link, and membership status). */
 export async function updateUser(
     userId: string | number,
-    data: { roleIds?: number[]; entityId?: string | null; isActive?: boolean; username?: string; email?: string },
+    data: { roleIds?: number[]; entityId?: string | null; isActive?: boolean },
     currentUserId: string | number,
     companyId: number
 ) {
@@ -260,6 +262,12 @@ export async function updateUser(
     }
 
     const companyOrgId = membership.organizationId;
+    const isReactivating = data.isActive === true && membership.status !== 'ACTIVE';
+    const isSuspending = data.isActive === false && membership.status !== 'SUSPENDED';
+
+    if (isReactivating && membership.status === 'PENDING') {
+        throw new DomainError('El usuario tiene una invitación pendiente de aceptación', 409);
+    }
 
     await withTenantContext({ companyId, userId: currentUserIdStr }, async (tx) => {
         if (data.entityId !== undefined) {
@@ -271,7 +279,6 @@ export async function updateUser(
                 ));
         }
 
-        const isReactivating = data.isActive === true && membership.status !== 'ACTIVE';
         if (isReactivating) {
             await tx.execute(sql`SELECT pg_advisory_xact_lock(${companyId})`);
             const userRolesRows = await tx
@@ -303,7 +310,7 @@ export async function updateUser(
             });
         }
 
-        if (data.isActive === false) {
+        if (isSuspending) {
             if (userIdStr === currentUserIdStr) {
                 throw new DomainError('No puedes desactivar tu propia cuenta', 403);
             }
@@ -322,36 +329,39 @@ export async function updateUser(
         }
     });
 
-    if (data.isActive === false) {
+    if (isSuspending) {
         await revokeTenantUserSessions(userIdStr, companyId);
+        broadcastToUser(userIdStr, RealtimeEvents.USER.SESSION_REVOKED, { userId: userIdStr });
     }
 
-    await Promise.all([
-        invalidateUserRbacCache(userIdStr, companyId),
-        invalidateMembershipCache(companyOrgId, userIdStr),
-        invalidateUserFacetsCache(companyId),
-        invalidateRolesListCache(companyId),
-    ]);
+    await invalidateTenantMemberCaches(userIdStr, companyOrgId, companyId);
     if (data.roleIds !== undefined) {
         broadcastToUser(userIdStr, RealtimeEvents.USER.RBAC_CHANGED, { userId: userIdStr });
     }
     broadcastToTenant(companyId, RealtimeEvents.USER.UPDATED, { userId: userIdStr }, RealtimeEvents.ROOMS.USERS);
 
+    const nextStatus = isReactivating ? 'ACTIVE' : isSuspending ? 'SUSPENDED' : membership.status;
     if (currentUserId) {
-        logAudit(currentUserId, 'UPDATE', 'user', userIdStr, data, {
-            username: user.username,
-            email: user.email,
-            is_active: user.is_active,
-            membership_status: membership.status,
-        }, companyId);
+        const appliedChanges: Record<string, unknown> = {};
+        if (data.roleIds !== undefined) appliedChanges.roleIds = data.roleIds;
+        if (data.entityId !== undefined) appliedChanges.entityId = data.entityId;
+        if (nextStatus !== membership.status) appliedChanges.status = nextStatus;
+
+        if (Object.keys(appliedChanges).length > 0) {
+            logAudit(currentUserId, 'UPDATE', 'member', userIdStr, appliedChanges, {
+                username: user.username,
+                email: user.email,
+                membership_status: membership.status,
+            }, companyId);
+        }
     }
 
     return {
         id: user.id,
         username: user.username,
         email: user.email,
-        isActive: data.isActive !== undefined ? data.isActive : membership.status === 'ACTIVE',
-        membershipStatus: data.isActive === undefined ? membership.status : data.isActive ? 'ACTIVE' : 'SUSPENDED',
+        isActive: Boolean(user.is_active && nextStatus === 'ACTIVE'),
+        membershipStatus: nextStatus,
         company_id: companyId,
     };
 }
@@ -383,12 +393,7 @@ export async function deactivateUser(userId: string | number, currentUserId: str
     if (!updated) throw new DomainError('Membresía no encontrada', 404);
 
     await revokeTenantUserSessions(userIdStr, companyId);
-    await Promise.all([
-        invalidateUserRbacCache(userIdStr, companyId),
-        invalidateMembershipCache(membership.organizationId, userIdStr),
-        invalidateUserFacetsCache(companyId),
-        invalidateRolesListCache(companyId),
-    ]);
+    await invalidateTenantMemberCaches(userIdStr, membership.organizationId, companyId);
     broadcastToUser(userIdStr, RealtimeEvents.USER.SESSION_REVOKED, { userId: userIdStr });
     broadcastToTenant(companyId, RealtimeEvents.USER.UPDATED, { userId: userIdStr }, RealtimeEvents.ROOMS.USERS);
 
@@ -441,12 +446,7 @@ export async function restoreUser(userId: string | number, currentUserId: string
         }
     });
 
-    await Promise.all([
-        invalidateUserRbacCache(userIdStr, companyId),
-        invalidateMembershipCache(membership.organizationId, userIdStr),
-        invalidateUserFacetsCache(companyId),
-        invalidateRolesListCache(companyId),
-    ]);
+    await invalidateTenantMemberCaches(userIdStr, membership.organizationId, companyId);
     broadcastToTenant(companyId, RealtimeEvents.USER.UPDATED, { userId: userIdStr }, RealtimeEvents.ROOMS.USERS);
 
     logAudit(currentUserId, 'UPDATE', 'member', userIdStr, { status: 'ACTIVE' }, { status: membership.status }, companyId);
@@ -455,19 +455,32 @@ export async function restoreUser(userId: string | number, currentUserId: string
 }
 
 /**
- * Remove a user from the company (removes tenant membership and roles; only purges global account if 0 other memberships remain).
+ * Unlink a user from the current organization (hard-delete of tenant membership & roles).
+ * Preserves the global `user` account so ERP fiscal/operational FKs remain intact and
+ * the person retains their Zelys identity (able to create a company or accept new invitations).
+ *
+ * Exception: if the user is an unclaimed invite stub (0 other memberships, emailVerified=false,
+ * last_login=null, 0 rows in `account`), purges the placeholder `user` inside a savepoint so
+ * typos during invitation do not leave orphan rows behind.
  */
 export async function hardDeleteUser(userId: string | number, currentUserId: string | number, companyId: number) {
     const userIdStr = String(userId);
     const currentUserIdStr = String(currentUserId);
     if (userIdStr === currentUserIdStr) {
-        throw new DomainError('No puedes remover tu propia cuenta', 403);
+        throw new DomainError('No puedes desvincular tu propia cuenta', 403);
     }
 
     const [targetUser, , membership] = await Promise.all([
         adminDb.query.authUsers.findFirst({
             where: eq(authUsers.id, userIdStr),
-            columns: { id: true, username: true, email: true },
+            columns: {
+                id: true,
+                username: true,
+                email: true,
+                company_id: true,
+                emailVerified: true,
+                last_login: true,
+            },
         }),
         requireTenantMembership(currentUserIdStr, companyId),
         requireTenantMembership(userIdStr, companyId, { active: false }),
@@ -476,10 +489,11 @@ export async function hardDeleteUser(userId: string | number, currentUserId: str
         throw new DomainError('Usuario no encontrado', 404);
     }
 
-    await assertNotSuperadmin(userIdStr, companyId, 'remover');
-    await assertCanManageTargetUser(currentUserIdStr, userIdStr, companyId, 'remover');
+    await assertNotSuperadmin(userIdStr, companyId, 'desvincular');
+    await assertCanManageTargetUser(currentUserIdStr, userIdStr, companyId, 'desvincular');
 
     const companyOrgId = membership.organizationId;
+    const normalizedEmail = targetUser.email.trim().toLowerCase();
 
     let purgedGlobalAccount = false;
     await withTenantContext({ companyId, userId: currentUserIdStr }, async (tx) => {
@@ -490,6 +504,10 @@ export async function hardDeleteUser(userId: string | number, currentUserId: str
             )
         );
 
+        await tx.delete(verification).where(
+            eq(verification.identifier, `invitation:${normalizedEmail}:${companyOrgId}`)
+        );
+
         await tx.delete(member).where(
             and(
                 eq(member.userId, userIdStr),
@@ -497,14 +515,51 @@ export async function hardDeleteUser(userId: string | number, currentUserId: str
             )
         );
 
-        const otherMemberships = await tx.select({ id: member.id })
-            .from(member)
-            .where(eq(member.userId, userIdStr))
-            .limit(1);
+        const [remainingMemberships, userAccounts] = await Promise.all([
+            tx.select({
+                organizationId: member.organizationId,
+                status: member.status,
+                companyId: companies.id,
+                companyActive: companies.is_active,
+            })
+                .from(member)
+                .innerJoin(companies, eq(companies.organization_id, member.organizationId))
+                .where(eq(member.userId, userIdStr))
+                .orderBy(asc(member.createdAt)),
+            tx.select({ id: account.id })
+                .from(account)
+                .where(eq(account.userId, userIdStr))
+                .limit(1),
+        ]);
 
-        if (otherMemberships.length === 0) {
-            purgedGlobalAccount = true;
-            await tx.delete(authUsers).where(eq(authUsers.id, userIdStr));
+        const isUnclaimedStub =
+            remainingMemberships.length === 0
+            && !targetUser.emailVerified
+            && !targetUser.last_login
+            && userAccounts.length === 0;
+
+        if (isUnclaimedStub) {
+            // Savepoint guarantees that even an unexpected FK reference will never fail org unlinking
+            try {
+                await tx.transaction(async (sp) => {
+                    await sp.delete(authUsers).where(eq(authUsers.id, userIdStr));
+                });
+                purgedGlobalAccount = true;
+            } catch (err: any) {
+                if (err?.code !== '23503' && err?.cause?.code !== '23503') {
+                    throw err;
+                }
+            }
+        }
+
+        if (!purgedGlobalAccount && targetUser.company_id === companyId) {
+            const nextActiveCompany = remainingMemberships.find(
+                (m) => m.status === 'ACTIVE' && m.companyActive
+            );
+            await tx
+                .update(authUsers)
+                .set({ company_id: nextActiveCompany?.companyId ?? null })
+                .where(eq(authUsers.id, userIdStr));
         }
     });
 
@@ -512,20 +567,58 @@ export async function hardDeleteUser(userId: string | number, currentUserId: str
         await revokeAllUserSessions(userIdStr);
     } else {
         await revokeTenantUserSessions(userIdStr, companyId);
+        broadcastToUser(userIdStr, RealtimeEvents.USER.SESSION_REVOKED, { userId: userIdStr });
     }
 
-    await Promise.all([
-        invalidateUserRbacCache(userIdStr, companyId),
-        invalidateMembershipCache(companyOrgId, userIdStr),
-        ...(purgedGlobalAccount ? [invalidateUserSecurityFlagsCache(userIdStr)] : []),
-        invalidateUserFacetsCache(companyId),
-        invalidateRolesListCache(companyId),
-    ]);
+    await invalidateTenantMemberCaches(userIdStr, companyOrgId, companyId, {
+        includeSecurityFlags: purgedGlobalAccount,
+    });
     broadcastToTenant(companyId, RealtimeEvents.USER.DELETED, { userId: userIdStr }, RealtimeEvents.ROOMS.USERS);
 
-    logAudit(currentUserId, 'DELETE', 'user', userIdStr, undefined, { username: targetUser.username, email: targetUser.email }, companyId);
+    logAudit(currentUserId, 'DELETE', 'member', userIdStr, undefined, {
+        username: targetUser.username,
+        email: targetUser.email,
+        purgedGlobalAccount,
+    }, companyId);
 
     return { success: true };
+}
+
+/**
+ * Admin revocation of a specific tenant user session with membership, hierarchy, and audit enforcement.
+ */
+export async function revokeUserSessionFromRbac(
+    targetUserId: string,
+    sessionId: string,
+    currentUserId: string | number,
+    companyId: number,
+) {
+    const currentUserIdStr = String(currentUserId);
+    const targetUserIdStr = String(targetUserId);
+
+    await Promise.all([
+        requireTenantMembership(currentUserIdStr, companyId),
+        requireTenantMembership(targetUserIdStr, companyId, { active: false }),
+    ]);
+
+    if (targetUserIdStr !== currentUserIdStr) {
+        await assertNotSuperadmin(targetUserIdStr, companyId, 'revocar sesiones de');
+        await assertCanManageTargetUser(currentUserIdStr, targetUserIdStr, companyId, 'revocar sesiones de');
+    }
+
+    const result = await revokeSession(sessionId, targetUserIdStr, companyId);
+
+    logAudit(
+        currentUserIdStr,
+        'DELETE',
+        'session',
+        sessionId,
+        undefined,
+        { targetUserId: targetUserIdStr },
+        companyId,
+    );
+
+    return result;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { Component, createSignal, Show, createMemo, createEffect } from 'solid-js';
+import { Component, createSignal, Show, createMemo, createEffect, on, onCleanup } from 'solid-js';
 import { createForm } from '@tanstack/solid-form';
 import { UserCreateSchema, type UserCreateData } from '@app/schema/frontend';
 import type { RoleType } from '@app/schema/dto';
@@ -114,11 +114,42 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
 
     const emailValue = form.useStore((s) => s.values.email);
     const tempPasswordValue = form.useStore((s) => s.values.temporaryPassword ?? '');
+    const formMeta = form.useStore((s) => ({
+        canSubmit: s.canSubmit,
+        isValidating: s.isValidating,
+    }));
 
-    // Live email check query
-    const checkQuery = useCheckUserEmail(() => emailValue());
+    // Debounced email check (350ms while typing + immediate flush on blur).
+    // useCheckUserEmail only hits the server when the email passes EmailFormatSchema.
+    const [checkedEmail, setCheckedEmail] = createSignal('');
+    let emailDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+
+    createEffect(on(emailValue, (val) => {
+        if (emailDebounceTimer) clearTimeout(emailDebounceTimer);
+        const normalized = val?.trim().toLowerCase() ?? '';
+        if (!normalized) {
+            setCheckedEmail('');
+            return;
+        }
+        emailDebounceTimer = setTimeout(() => {
+            setCheckedEmail(normalized);
+        }, 350);
+    }));
+
+    onCleanup(() => {
+        if (emailDebounceTimer) clearTimeout(emailDebounceTimer);
+    });
+
+    const flushEmailCheck = () => {
+        if (emailDebounceTimer) clearTimeout(emailDebounceTimer);
+        setCheckedEmail(emailValue()?.trim().toLowerCase() ?? '');
+    };
+
+    // Live email check query — fires only for valid emails after pause or blur
+    const checkQuery = useCheckUserEmail(checkedEmail);
 
     const isAlreadyMember = createMemo(() => Boolean(checkQuery.data?.isAlreadyMember));
+    const alreadyMemberStatus = createMemo(() => checkQuery.data?.membershipStatus);
     const isExistingUser = createMemo(() => Boolean(checkQuery.data?.exists && !checkQuery.data?.isAlreadyMember));
 
     const handleModeSwitch = (nextMode: UserOnboardingMode) => {
@@ -145,11 +176,12 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
     });
 
     createEffect(() => {
+        const meta = formMeta();
         props.onStateChange?.({
             mode: isExistingUser() ? 'invite' : onboardingMode(),
             isExistingUser: isExistingUser(),
             isAlreadyMember: isAlreadyMember(),
-            canSubmit: !isAlreadyMember() && form.state.canSubmit && !form.state.isValidating,
+            canSubmit: !isAlreadyMember() && meta.canSubmit && !meta.isValidating,
         });
     });
 
@@ -259,14 +291,20 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
                                             <Show when={!checkQuery.isFetching && isExistingUser()}>
                                                 <Badge size="sm" variant="success" class="animate-in fade-in">
                                                     <SparklesIcon class="size-3" />
-                                                    Usuario (@{checkQuery.data?.username})
+                                                    {checkQuery.data?.username
+                                                        ? `Usuario (@${checkQuery.data.username})`
+                                                        : 'Cuenta Zelys existente'}
                                                 </Badge>
                                             </Show>
 
                                             <Show when={!checkQuery.isFetching && isAlreadyMember()}>
                                                 <Badge size="sm" variant="warning" class="animate-in fade-in">
                                                     <AlertTriangleIcon class="size-3" />
-                                                    Ya es miembro en esta empresa
+                                                    {alreadyMemberStatus() === 'SUSPENDED'
+                                                        ? 'Miembro suspendido (puedes restaurarlo)'
+                                                        : alreadyMemberStatus() === 'PENDING'
+                                                            ? 'Invitación pendiente en esta empresa'
+                                                            : 'Ya es miembro en esta empresa'}
                                                 </Badge>
                                             </Show>
                                         </div>
@@ -280,6 +318,7 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
                                     placeholder="ej. colaborador@empresa.com"
                                     autocomplete="email"
                                     loading={checkQuery.isFetching}
+                                    onBlur={flushEmailCheck}
                                 />
                                 <TextField.ErrorMessage />
                             </TextField.Root>
@@ -307,7 +346,11 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
                 {/* Existing user consent notice */}
                 <Show when={isExistingUser()}>
                     <div class="rounded-xl border border-info/25 bg-info/8 p-3 text-xs text-muted leading-relaxed">
-                        Esta cuenta ya existe en Zelys (<strong class="text-heading">@{checkQuery.data?.username}</strong>). Por seguridad multi-empresa, se enviará una invitación para que confirme su ingreso a esta organización.
+                        Esta cuenta ya existe en Zelys
+                        <Show when={checkQuery.data?.username}>
+                            {' '}(<strong class="text-heading">@{checkQuery.data?.username}</strong>)
+                        </Show>
+                        . Por seguridad multi-empresa, se enviará una invitación para que confirme su ingreso a esta organización.
                     </div>
                 </Show>
 

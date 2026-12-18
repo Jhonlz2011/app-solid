@@ -29,6 +29,13 @@
       "when": 1795907545556,
       "tag": "0003_familiar_firebird",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797482301927,
+      "tag": "0004_sticky_proemial_gods",
+      "breakpoints": true
     }
   ]
 }

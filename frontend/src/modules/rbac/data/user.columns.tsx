@@ -134,29 +134,39 @@ export function createUserColumns(handlers: UserColumnHandlers): ColumnDef<UserL
                     isFilterLoading={handlers.filters?.roles?.isLoading()}
                 />
             ),
-            cell: (info) => (
-                <div class="flex flex-wrap gap-1">
-                    <Show
-                        when={info.row.original.roles.length > 0}
-                        fallback={<span class="text-muted text-xs">Sin roles</span>}
-                    >
-                        <For each={info.row.original.roles}>
-                            {(role) => (
-                                <Link
-                                    to={`/users/role/${role.id}/permissions`}
-                                    search={(prev: any) => ({ ...prev, tab: 'users' })}
-                                    preload="intent"
-                                    class="cursor-pointer rounded-md hover:opacity-85 focus:outline-none focus:ring-2 focus:ring-primary/40 inline-block"
-                                    title={`Ver permisos de ${getRoleDisplayLabel(role.name)}`}
-                                    onClick={(e) => e.stopPropagation()}
-                                >
-                                    <RoleBadge name={role.name} />
-                                </Link>
-                            )}
-                        </For>
-                    </Show>
-                </div>
-            ),
+            cell: (info) => {
+                const auth = useAuth();
+                const canInspectRolePermissions = () =>
+                    auth.canRead('roles') || auth.canEdit('roles') || auth.canRead('permissions');
+                return (
+                    <div class="flex flex-wrap gap-1">
+                        <Show
+                            when={info.row.original.roles.length > 0}
+                            fallback={<span class="text-muted text-xs">Sin roles</span>}
+                        >
+                            <For each={info.row.original.roles}>
+                                {(role) => (
+                                    <Show
+                                        when={canInspectRolePermissions()}
+                                        fallback={<RoleBadge name={role.name} />}
+                                    >
+                                        <Link
+                                            to={`/users/role/${role.id}/permissions`}
+                                            search={(prev: any) => ({ ...prev, tab: 'users' })}
+                                            preload="intent"
+                                            class="cursor-pointer rounded-md hover:opacity-85 focus:outline-none focus:ring-2 focus:ring-primary/40 inline-block"
+                                            title={`Ver permisos de ${getRoleDisplayLabel(role.name)}`}
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            <RoleBadge name={role.name} />
+                                        </Link>
+                                    </Show>
+                                )}
+                            </For>
+                        </Show>
+                    </div>
+                );
+            },
         },
 
         // -------------------------------------------------------------------

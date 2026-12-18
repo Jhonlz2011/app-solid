@@ -166,8 +166,6 @@ export const RbacUserUpdateBodySchema = Type.Object({
     roleIds: Type.Optional(Type.Array(Type.Number(), { minItems: 1 })),
     entityId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
     isActive: Type.Optional(Type.Boolean()),
-    username: Type.Optional(Type.String({ minLength: 3 })),
-    email: Type.Optional(Type.String({ format: 'email' })),
 });
 
 // Passwords are never supplied by tenant administrators. The endpoint only
@@ -187,6 +185,9 @@ export const UserReferencesResponseSchema = Type.Object({
     activeSessions: Type.Number(),
     total: Type.Number(),
     canDelete: Type.Boolean(),
+    isMultiOrg: Type.Optional(Type.Boolean()),
+    hasActivatedAccount: Type.Optional(Type.Boolean()),
+    willPurgeStubAccount: Type.Optional(Type.Boolean()),
 });
 
 export const BatchResultItemSchema = Type.Object({
@@ -205,6 +206,11 @@ export const CheckUserEmailResponseSchema = Type.Object({
     displayUsername: Type.Optional(Type.String()),
     name: Type.Optional(Type.String()),
     isAlreadyMember: Type.Boolean(),
+    membershipStatus: Type.Optional(Type.Union([
+        Type.Literal('ACTIVE'),
+        Type.Literal('PENDING'),
+        Type.Literal('SUSPENDED'),
+    ])),
 });
 
 export const UserFacetsQuerySchema = Type.Object({

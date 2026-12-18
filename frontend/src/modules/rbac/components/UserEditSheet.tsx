@@ -17,7 +17,7 @@ import {
     useDeactivateUser, useRestoreUser,
 } from '../data/users.mutations';
 import { useAuth } from '@modules/auth/store/auth.store';
-import { SYSTEM_ROLES } from '@app/schema/enums';
+import { isSuperadminUser } from '../utils/rbac.helpers';
 import { UserEditForm } from './UserEditForm';
 
 interface UserEditSheetProps {
@@ -44,11 +44,7 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
         return Boolean(myId && targetId && myId === targetId);
     };
 
-    const isSuperadmin = () => {
-        const u = userQuery.data;
-        if (!u) return false;
-        return u.roles?.some((r: any) => r.name === SYSTEM_ROLES.SUPERADMIN || r.name === 'superadmin') ?? false;
-    };
+    const isSuperadmin = () => isSuperadminUser(userQuery.data);
 
     const canDeactivate = () => !isCurrentUser() && !isSuperadmin() && (
         (userQuery.data?.isActive ?? true) ? auth.canDelete('users') : auth.canRestore('users')
@@ -58,11 +54,14 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
         const targetId = userId();
         if (!targetId) return;
 
+        const initialIsActive = userQuery.data?.isActive ?? true;
+        const statusChanged = !isCurrentUser() && !isSuperadmin() && values.isActive !== initialIsActive;
+
         try {
-            // PUT /rbac/users/:id atomically updates isActive, roleIds, and entityId in a single transaction
+            // Only transmit isActive when explicitly toggled to prevent unintended status transitions
             await updateMutation.mutateAsync({
                 id: targetId,
-                isActive: values.isActive,
+                ...(statusChanged ? { isActive: values.isActive } : {}),
                 roleIds: values.roleIds,
                 entityId: values.entityId,
             });
@@ -153,9 +152,9 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
                     {(user) => (
                         <UserEditForm
                             formId="user-edit-form"
+                            username={user.username}
+                            email={user.email}
                             defaultValues={{
-                                username: user.username,
-                                email: user.email,
                                 isActive: user.isActive ?? true,
                                 roleIds: user.roles?.map((r: { id: number }) => r.id) ?? [],
                                 entityId: user.entityId ?? null,

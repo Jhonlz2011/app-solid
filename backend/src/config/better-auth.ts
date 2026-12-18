@@ -691,6 +691,7 @@ export const auth = betterAuth({
             RealtimeEvents.USER.PROFILE_UPDATED,
             {
               id: user.id,
+              userId: user.id,
               username: (user as any).username,
               name: (user as any).name,
               email: (user as any).email,

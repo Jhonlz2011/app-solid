@@ -1,93 +1,142 @@
 import { createStore } from "solid-js/store";
 import { authApi } from "../api/auth.api";
 import type { TenantBrandingType } from '@app/schema/dto';
-import { getContrastColor, isHexColor } from '@app/schema/utils/color';
-import { THEME_PRESETS, BRANDING_DEFAULTS, resolveSlugFromHost } from '@app/schema/utils';
+import {
+    BRANDING_CSS_VAR_KEYS,
+    computeBrandingCssVars,
+    isSafeAssetUrl,
+    resolveSlugFromHost,
+} from '@app/schema/utils';
 import { getApiUrl } from '@shared/config/runtime-env';
+import { ApiError } from '@shared/utils/api-errors';
 
-/** Validates an asset URL (logoUrl / loginBgUrl) to block javascript:, data:, and CSS url() breakouts. */
-export function isSafeAssetUrl(url: string | null | undefined): url is string {
-    if (!url || typeof url !== 'string') return false;
-    const trimmed = url.trim();
-    if (!trimmed || /["'()\s<>\\]/.test(trimmed)) return false;
-    return trimmed.startsWith('https://') || (trimmed.startsWith('/') && !trimmed.startsWith('//'));
-}
+export { isSafeAssetUrl };
 
 // P1-8: AbortController for deduplicating concurrent branding API calls
 let activeBrandingAbort: AbortController | null = null;
 let isInitialLoad = true;
 
+// Capture original Zelys favicons before any tenant mutation so applyBranding(null) restores them cleanly
+const DEFAULT_FAVICON_FALLBACK = '/icons/logo-blank-192x192.png';
+let originalFaviconHrefs: Map<HTMLLinkElement, string> | null = null;
+
+function captureDefaultFavicons(): void {
+    if (typeof document === 'undefined' || originalFaviconHrefs !== null) return;
+    originalFaviconHrefs = new Map();
+    const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel='apple-touch-icon']");
+    iconLinks.forEach((link) => {
+        const href = link.getAttribute('href') || DEFAULT_FAVICON_FALLBACK;
+        originalFaviconHrefs!.set(link, href);
+    });
+}
+
+function restoreDefaultFavicons(): void {
+    if (typeof document === 'undefined') return;
+    const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel='apple-touch-icon']");
+    if (iconLinks.length === 0) return;
+    iconLinks.forEach((link) => {
+        const original = originalFaviconHrefs?.get(link);
+        link.href = original && !original.startsWith('http') ? original : DEFAULT_FAVICON_FALLBACK;
+    });
+}
 
 interface BrandingState {
     tenant: TenantBrandingType | null;
     loading: boolean;
     error: string | null;
+    tenantUnavailable: boolean;
+    unavailableSlug: string | null;
+}
+
+interface InitialTenantResult {
+    tenant: TenantBrandingType | null;
+    tenantUnavailable: boolean;
+    unavailableSlug: string | null;
 }
 
 export const getSubdomain = (): string | null =>
     resolveSlugFromHost(window.location.hostname);
 
-const getInitialTenant = (): TenantBrandingType | null => {
-    if (typeof window === 'undefined') return null;
+const getInitialTenantState = (): InitialTenantResult => {
+    if (typeof window === 'undefined') {
+        return { tenant: null, tenantUnavailable: false, unavailableSlug: null };
+    }
+    captureDefaultFavicons();
+
     const serverDataElement = document.getElementById("tenant-data");
     if (serverDataElement) {
         try {
-            return JSON.parse(serverDataElement.textContent || "");
+            const parsed = JSON.parse(serverDataElement.textContent || "");
+            if (parsed && parsed.invalid === true) {
+                const invalidSlug = typeof parsed.slug === 'string' ? parsed.slug : getSubdomain();
+                if (invalidSlug) {
+                    localStorage.removeItem(`branding:${invalidSlug}`);
+                }
+                return { tenant: null, tenantUnavailable: true, unavailableSlug: invalidSlug ?? null };
+            }
+            return { tenant: parsed as TenantBrandingType, tenantUnavailable: false, unavailableSlug: null };
         } catch (e) {
             console.error("Error parsing server-injected tenant-data:", e);
         }
     }
+
     const slug = getSubdomain();
-    if (!slug) return null;
+    if (!slug) return { tenant: null, tenantUnavailable: false, unavailableSlug: null };
+
     const cached = localStorage.getItem(`branding:${slug}`);
     if (cached) {
         try {
-            return JSON.parse(cached);
+            return { tenant: JSON.parse(cached) as TenantBrandingType, tenantUnavailable: false, unavailableSlug: null };
         } catch {
-            return null;
+            localStorage.removeItem(`branding:${slug}`);
+            return { tenant: null, tenantUnavailable: false, unavailableSlug: null };
         }
     }
-    return null;
+    return { tenant: null, tenantUnavailable: false, unavailableSlug: null };
 };
 
+const initial = getInitialTenantState();
+
 const [state, setState] = createStore<BrandingState>({
-    tenant: getInitialTenant(),
+    tenant: initial.tenant,
     loading: false,
     error: null,
+    tenantUnavailable: initial.tenantUnavailable,
+    unavailableSlug: initial.unavailableSlug,
 });
 
+function isNotFoundError(err: unknown): boolean {
+    if (err instanceof ApiError) {
+        return err.code === 'NOT_FOUND' || err.code === 'TENANT_NOT_FOUND';
+    }
+    const status = (err as { status?: number })?.status;
+    return status === 404 || status === 410;
+}
+
 export const applyBranding = (tenant: TenantBrandingType | null) => {
+    // Keep SolidJS reactive state updates OUTSIDE document.startViewTransition
+    setState('tenant', tenant);
+    if (tenant) {
+        setState({ tenantUnavailable: false, unavailableSlug: null });
+    }
+
     const updateDOM = () => {
-        setState('tenant', tenant);
+        if (typeof document === 'undefined') return;
+        captureDefaultFavicons();
         const root = document.documentElement;
+
         if (tenant) {
-            const safePrimary = isHexColor(tenant.primaryColor) ? tenant.primaryColor : BRANDING_DEFAULTS.primaryColor;
-            const safeTheme = isHexColor(tenant.themeColor) ? tenant.themeColor : BRANDING_DEFAULTS.themeColor;
+            const cssVars = computeBrandingCssVars(tenant.primaryColor, tenant.themeColor);
+            for (const key of BRANDING_CSS_VAR_KEYS) {
+                root.style.setProperty(key, cssVars[key]);
+            }
 
-            root.style.setProperty('--primary', safePrimary);
-            root.style.setProperty('--on-primary', getContrastColor(safePrimary));
-            root.style.setProperty('--secondary', safeTheme);
-            root.style.setProperty('--on-secondary', getContrastColor(safeTheme));
-
-            // Apply background theme variables based on secondary color
-            const theme = THEME_PRESETS[safeTheme] || THEME_PRESETS['#64748b'];
-            root.style.setProperty('--bg-light-val', theme.bgLight);
-            root.style.setProperty('--bg-dark-val', theme.bgDark);
-            root.style.setProperty('--surface-light-val', theme.surfaceLight);
-            root.style.setProperty('--surface-dark-val', theme.surfaceDark);
-            root.style.setProperty('--card-light-val', theme.cardLight);
-            root.style.setProperty('--card-dark-val', theme.cardDark);
-            root.style.setProperty('--card-alt-light-val', theme.cardAltLight);
-            root.style.setProperty('--card-alt-dark-val', theme.cardAltDark);
-            root.style.setProperty('--border-light-val', theme.borderLight);
-            root.style.setProperty('--border-dark-val', theme.borderDark);
-            
             document.title = `${tenant.tradeName || tenant.businessName}`;
             if (isSafeAssetUrl(tenant.logoUrl)) {
-                const iconLinks = document.querySelectorAll("link[rel*='icon'], link[rel='apple-touch-icon']");
+                const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel='apple-touch-icon']");
                 if (iconLinks.length > 0) {
-                    iconLinks.forEach(link => {
-                        (link as HTMLLinkElement).href = tenant.logoUrl!;
+                    iconLinks.forEach((link) => {
+                        link.href = tenant.logoUrl!;
                     });
                 } else {
                     const favicon = document.createElement('link');
@@ -95,10 +144,12 @@ export const applyBranding = (tenant: TenantBrandingType | null) => {
                     favicon.href = tenant.logoUrl;
                     document.head.appendChild(favicon);
                 }
+            } else {
+                restoreDefaultFavicons();
             }
-            
+
             // Dynamic manifest updating via absolute backend endpoint (crossorigin)
-            let link = document.querySelector('link[rel="manifest"]') as HTMLLinkElement;
+            let link = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
             if (!link) {
                 link = document.createElement('link');
                 link.rel = 'manifest';
@@ -106,40 +157,35 @@ export const applyBranding = (tenant: TenantBrandingType | null) => {
             }
             link.setAttribute('crossorigin', 'use-credentials');
             const apiUrl = tenant.apiUrl || getApiUrl();
-            link.href = `${apiUrl}/api/tenants/tenant-manifest?slug=${tenant.slug}`;
-            
+            link.href = `${apiUrl}/api/tenants/tenant-manifest?slug=${encodeURIComponent(tenant.slug)}`;
         } else {
-            root.style.removeProperty('--primary');
-            root.style.removeProperty('--on-primary');
-            root.style.removeProperty('--secondary');
-            root.style.removeProperty('--on-secondary');
+            for (const key of BRANDING_CSS_VAR_KEYS) {
+                root.style.removeProperty(key);
+            }
 
-            // Remove background theme variables
-            root.style.removeProperty('--bg-light-val');
-            root.style.removeProperty('--bg-dark-val');
-            root.style.removeProperty('--surface-light-val');
-            root.style.removeProperty('--surface-dark-val');
-            root.style.removeProperty('--card-light-val');
-            root.style.removeProperty('--card-dark-val');
-            root.style.removeProperty('--card-alt-light-val');
-            root.style.removeProperty('--card-alt-dark-val');
-            root.style.removeProperty('--border-light-val');
-            root.style.removeProperty('--border-dark-val');
+            // Remove any pre-JS injected branding style tag if present
+            document.getElementById('tenant-branding')?.remove();
 
             document.title = 'Zelys - Plataforma de Gestión';
-            
+            restoreDefaultFavicons();
+
             // Restore default manifest
-            let link = document.querySelector('link[rel="manifest"]') as HTMLLinkElement;
+            const link = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null;
             if (link) {
                 link.removeAttribute('crossorigin');
-                link.href = '/manifest.webmanifest'; // Default build PWA manifest path
+                link.href = '/manifest.webmanifest';
             }
         }
     };
 
-    // Smooth transition animations via native browser API (2026 standard) — only on subsequent dynamic updates
-    if (!isInitialLoad && typeof document !== 'undefined' && 'startViewTransition' in document) {
-        (document as any).startViewTransition(updateDOM);
+    // Smooth transition animations via native browser API (2026 standard) — DOM-only, abort-safe
+    if (!isInitialLoad && typeof document !== 'undefined' && typeof (document as any).startViewTransition === 'function') {
+        try {
+            const transition = (document as any).startViewTransition(updateDOM);
+            transition?.finished?.catch?.(() => {});
+        } catch {
+            updateDOM();
+        }
     } else {
         isInitialLoad = false;
         updateDOM();
@@ -150,21 +196,25 @@ export const brandingActions = {
     loadBranding: async () => {
         const slug = getSubdomain();
         if (!slug) {
-            setState({ tenant: null, loading: false });
+            setState({ tenant: null, loading: false, error: null, tenantUnavailable: false, unavailableSlug: null });
             applyBranding(null);
             return;
         }
 
-        // If pre-hydrated from the server, save/sync silently in the background
+        // SSR explicitly signaled an inactive or non-existent tenant — purge stale cache & reset DOM
+        if (state.tenantUnavailable && state.unavailableSlug === slug) {
+            localStorage.removeItem(`branding:${slug}`);
+            applyBranding(null);
+            return;
+        }
+
         const initialTenant = state.tenant;
         if (initialTenant && initialTenant.slug === slug) {
             localStorage.setItem(`branding:${slug}`, JSON.stringify(initialTenant));
-            
-            // Skip sync if data was SSR-injected (always fresh from the DB, max 2 min TTL).
-            // Only do background sync if data came from localStorage cache (stale from a previous session).
+
+            // Skip network sync if freshly SSR-injected; sync in background when hydrated from localStorage
             const wasSSRInjected = !!document.getElementById('tenant-data');
             if (!wasSSRInjected) {
-                // P1-8: Cancel any in-flight branding request before starting a new one
                 activeBrandingAbort?.abort();
                 activeBrandingAbort = new AbortController();
                 try {
@@ -175,6 +225,12 @@ export const brandingActions = {
                     }
                 } catch (err) {
                     if ((err as Error)?.name === 'AbortError') return;
+                    if (isNotFoundError(err)) {
+                        localStorage.removeItem(`branding:${slug}`);
+                        setState({ tenantUnavailable: true, unavailableSlug: slug, error: 'Espacio no disponible' });
+                        applyBranding(null);
+                        return;
+                    }
                     console.warn('Silent branding background sync failed:', err);
                 } finally {
                     activeBrandingAbort = null;
@@ -183,18 +239,23 @@ export const brandingActions = {
             return;
         }
 
-        // Fallback standard load (primarily for development environment)
-        // P1-8: Cancel any in-flight branding request
+        // Standard load (primarily for dev or cold subdomain load without SSR injection)
         activeBrandingAbort?.abort();
         activeBrandingAbort = new AbortController();
         setState('loading', true);
         try {
             const tenantInfo = await authApi.getTenantInfo(slug, activeBrandingAbort.signal);
-            setState({ tenant: tenantInfo, error: null });
+            setState({ tenant: tenantInfo, error: null, tenantUnavailable: false, unavailableSlug: null });
             localStorage.setItem(`branding:${slug}`, JSON.stringify(tenantInfo));
             applyBranding(tenantInfo);
         } catch (err: any) {
             if (err?.name === 'AbortError') return;
+            if (isNotFoundError(err)) {
+                localStorage.removeItem(`branding:${slug}`);
+                setState({ tenant: null, error: null, tenantUnavailable: true, unavailableSlug: slug });
+                applyBranding(null);
+                return;
+            }
             console.error('Error al resolver branding del tenant:', err);
             setState({ tenant: null, error: err.message || 'Error resolviendo branding' });
             applyBranding(null);
@@ -205,20 +266,16 @@ export const brandingActions = {
     },
 
     /**
-     * Load branding for a specific slug (post-login sync).
-     * Used when a user logs in via zelys.app (no subdomain) and we know their
-     * companySlug from getMe(). Allows the sidebar to show the tenant's logo.
+     * Load branding for a specific slug (post-login sync on global portal).
      */
     loadBrandingForSlug: async (slug: string) => {
-        // Skip if already loaded for this slug
         if (state.tenant?.slug === slug) return;
 
-        // P1-8: Cancel any in-flight branding request to prevent race condition
         activeBrandingAbort?.abort();
         activeBrandingAbort = new AbortController();
         try {
             const tenantInfo = await authApi.getTenantInfo(slug, activeBrandingAbort.signal);
-            setState({ tenant: tenantInfo, error: null });
+            setState({ tenant: tenantInfo, error: null, tenantUnavailable: false, unavailableSlug: null });
             localStorage.setItem(`branding:${slug}`, JSON.stringify(tenantInfo));
             applyBranding(tenantInfo);
         } catch (err: any) {
@@ -235,5 +292,7 @@ export const useBranding = () => {
         tenant: () => state.tenant,
         isLoading: () => state.loading,
         error: () => state.error,
+        tenantUnavailable: () => state.tenantUnavailable,
+        unavailableSlug: () => state.unavailableSlug,
     };
 };

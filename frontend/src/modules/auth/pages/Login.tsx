@@ -1,4 +1,4 @@
-import { Component, onMount, Show, createSignal, createEffect, For } from 'solid-js';
+import { Component, Show, createSignal, createEffect, For } from 'solid-js';
 import { toast } from 'solid-sonner';
 import { useNavigate, useSearch, useRouteContext } from '@tanstack/solid-router';
 import { createForm } from '@tanstack/solid-form';
@@ -33,6 +33,7 @@ const Login: Component = () => {
   // UI state
   const [showTenants, setShowTenants] = createSignal(false);
   const [noAccessSlug, setNoAccessSlug] = createSignal<string | null>(null);
+  const [noOrganizations, setNoOrganizations] = createSignal(false);
   const [discoveredTenants, setDiscoveredTenants] = createSignal<DiscoverTenantItemType[]>([]);
   const [loadingTenants, setLoadingTenants] = createSignal(false);
   const [unverifiedEmailHint, setUnverifiedEmailHint] = createSignal<string | null>(null);
@@ -54,39 +55,50 @@ const Login: Component = () => {
     }
   });
 
-  onMount(() => {
-    // 1. Reactive check for OAuth error passed in search params
-    const searchParams = search();
-    const errorParam = searchParams?.error;
-    if (errorParam) {
-      const normalizedErr = errorParam.trim().toLowerCase();
-      const message = normalizedErr === 'signup_disabled' && branding.tenant()
-        ? 'No tienes una cuenta registrada para esta empresa. Solicita una invitación a tu administrador.'
-        : getFriendlyErrorMessage(errorParam, 'No se pudo completar el inicio de sesión.');
-      toast.error(message);
-      navigate({
-        to: '/login',
-        search: (prev: any) => {
-          const next = { ...prev };
-          delete next.error;
-          delete next.error_description;
-          return next;
-        },
-        replace: true,
-      });
+  // 1. Reactive check for OAuth/redirect error passed in search params (works across SPA updates too)
+  let lastHandledError: string | undefined;
+  createEffect(() => {
+    const errorParam = search()?.error;
+    if (!errorParam || errorParam === lastHandledError) return;
+    lastHandledError = errorParam;
+    const normalizedErr = errorParam.trim().toLowerCase();
+    const message = normalizedErr === 'signup_disabled' && branding.tenant()
+      ? 'No tienes una cuenta registrada para esta empresa. Solicita una invitación a tu administrador.'
+      : getFriendlyErrorMessage(errorParam, 'No se pudo completar el inicio de sesión.');
+    toast.error(message);
+    navigate({
+      to: '/login',
+      search: (prev: any) => {
+        const next = { ...prev };
+        delete next.error;
+        delete next.error_description;
+        return next;
+      },
+      replace: true,
+    });
+  });
+
+  // 2. Reactive sync with postAuthDecision evaluated by authRoute.beforeLoad (handles initial load & cross-tab invalidation)
+  createEffect(() => {
+    const postAuth = context()?.postAuthDecision;
+    if (!postAuth) return;
+
+    if (postAuth.action === 'no-organizations') {
+      setNoOrganizations(true);
+      setShowTenants(false);
+      setNoAccessSlug(null);
+      return;
     }
 
-    // 2. Consume postAuthDecision evaluated by authRoute.beforeLoad
-    const postAuth = context()?.postAuthDecision;
-    if (postAuth) {
-      if (postAuth.action === 'no-access') {
-        setNoAccessSlug(postAuth.currentSlug);
-        toast.error('Acceso denegado a este espacio de trabajo.');
-      }
-      if ('tenants' in postAuth && Array.isArray(postAuth.tenants) && postAuth.tenants.length > 0) {
-        setDiscoveredTenants(postAuth.tenants);
-        setShowTenants(true);
-      }
+    if (postAuth.action === 'no-access') {
+      setNoAccessSlug(postAuth.currentSlug);
+      setNoOrganizations(false);
+    }
+
+    if ('tenants' in postAuth && Array.isArray(postAuth.tenants) && postAuth.tenants.length > 0) {
+      setDiscoveredTenants(postAuth.tenants);
+      setShowTenants(true);
+      setNoOrganizations(false);
     }
   });
 
@@ -96,6 +108,7 @@ const Login: Component = () => {
       await actions.logout(true);
       setShowTenants(false);
       setNoAccessSlug(null);
+      setNoOrganizations(false);
       setDiscoveredTenants([]);
       turnstileRef?.reset();
     } finally {
@@ -128,13 +141,21 @@ const Login: Component = () => {
     });
 
     if (!navigated) {
+      if (decision.action === 'no-organizations') {
+        setNoOrganizations(true);
+        setShowTenants(false);
+        setNoAccessSlug(null);
+        return;
+      }
       if (decision.action === 'no-access') {
         setNoAccessSlug(decision.currentSlug);
+        setNoOrganizations(false);
         toast.error('Acceso denegado a este espacio de trabajo.');
       }
       if ('tenants' in decision && decision.tenants.length > 0) {
         setDiscoveredTenants(decision.tenants);
         setShowTenants(true);
+        setNoOrganizations(false);
       }
     }
   };
@@ -221,7 +242,11 @@ const Login: Component = () => {
     },
   }));
 
-  const showingBlockingState = () => showTenants() || twoFactorRequired() || Boolean(noAccessSlug() && discoveredTenants().length === 0);
+  const showingBlockingState = () =>
+    showTenants()
+    || twoFactorRequired()
+    || noOrganizations()
+    || Boolean(noAccessSlug() && discoveredTenants().length === 0);
 
   return (
     <AuthCard class="@container">
@@ -279,8 +304,8 @@ const Login: Component = () => {
         <div class="flex-1 h-px bg-linear-to-l from-transparent to-border" />
       </div>
 
-      {/* ── Main Login Form ── */}
-      <Show when={!showingBlockingState()}>
+      {/* ── Main Login Form (kept mounted with CSS hidden so Turnstile survives 2FA "Volver" cleanly) ── */}
+      <div classList={{ hidden: showingBlockingState() }}>
         <form
           id="login-form"
           onSubmit={(e) => {
@@ -415,7 +440,7 @@ const Login: Component = () => {
             </p>
           </Show>
         </form>
-      </Show>
+      </div>
 
       {/* ── Two-Factor Challenge (TOTP / Backup Code) ── */}
       <Show when={twoFactorRequired() && !showTenants()}>
@@ -510,6 +535,49 @@ const Login: Component = () => {
         </form>
       </Show>
 
+      {/* ── No Active Organizations State (authenticated on global portal with 0 active memberships) ── */}
+      <Show when={noOrganizations() && !showTenants() && !noAccessSlug()}>
+        <div class="flex flex-col items-center text-center gap-4 py-2 animate-in fade-in duration-300">
+          <div class="size-12 rounded-full bg-primary/10 text-primary flex items-center justify-center">
+            <BuildingIcon class="size-6" />
+          </div>
+          <div class="space-y-1.5">
+            <h3 class="text-base font-semibold text-heading">No perteneces a ninguna empresa activa</h3>
+            <p class="text-xs text-muted leading-relaxed">
+              Tu cuenta <Show when={auth.user()?.email}><strong>({auth.user()?.email})</strong> </Show>
+              no tiene espacios de trabajo activos en este momento. Puedes crear tu propia empresa o esperar una invitación.
+            </p>
+          </div>
+          <Show when={(auth.user()?.pendingInvitationsCount ?? 0) > 0}>
+            <div class="w-full p-3 rounded-xl bg-primary/5 border border-primary/20 text-left text-xs text-heading">
+              Tienes <strong>{auth.user()?.pendingInvitationsCount}</strong>{' '}
+              {(auth.user()?.pendingInvitationsCount ?? 0) === 1 ? 'invitación pendiente' : 'invitaciones pendientes'}.
+              Revisa tu correo electrónico para aceptarla.
+            </div>
+          </Show>
+          <div class="flex flex-col gap-2 w-full">
+            <Button
+              fullWidth
+              radius="xl"
+              icon={<BuildingIcon class="size-4" />}
+              onClick={() => navigate({ to: '/create-company' })}
+            >
+              Crear mi propia empresa
+            </Button>
+            <Button
+              variant="outline"
+              fullWidth
+              radius="xl"
+              loading={loadingTenants()}
+              icon={<LogoutIcon class="size-4" />}
+              onClick={handleSwitchAccountLogout}
+            >
+              Cambiar de cuenta (Cerrar sesión)
+            </Button>
+          </div>
+        </div>
+      </Show>
+
       {/* ── No Access State (authenticated on a subdomain without membership & 0 orgs) ── */}
       <Show when={Boolean(noAccessSlug()) && !showTenants()}>
         <div class="flex flex-col items-center text-center gap-4 py-2 animate-in fade-in duration-300">
@@ -520,14 +588,14 @@ const Login: Component = () => {
             <h3 class="text-base font-semibold text-heading">Sin acceso a este espacio</h3>
             <p class="text-xs text-muted mt-1 leading-relaxed">
               Tu cuenta <Show when={auth.user()?.email}><strong>({auth.user()?.email})</strong> </Show>
-              no pertenece a <strong>{noAccessSlug()}.zelys.app</strong>. Solicita una invitación al administrador o cambia de cuenta.
+              no tiene acceso activo a <strong>{noAccessSlug()}.zelys.app</strong> (puede haber sido desvinculada o suspendida). Solicita una invitación al administrador o ingresa al portal principal.
             </p>
           </div>
           <div class="flex flex-col gap-2 w-full">
             <Button
               fullWidth
               onClick={() => {
-                window.location.href = buildTenantUrl('', '/register');
+                window.location.href = buildTenantUrl('', '/login');
               }}
             >
               Ir al portal principal de Zelys
