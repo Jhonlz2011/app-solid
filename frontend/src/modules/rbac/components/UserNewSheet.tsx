@@ -177,7 +177,6 @@ const UserNewSheet: Component<UserNewSheetProps> = (props) => {
                         roles={rolesQuery.data ?? []}
                         rolesLoading={rolesQuery.isPending}
                         initialRoleName={initialRoleName()}
-                        hasFreeAccountantSeat={Boolean(subscriptionQuery.data?.users.hasFreeAccountantSeat)}
                         freeAccountantSeatAvailable={Boolean(
                             subscriptionQuery.data?.users.hasFreeAccountantSeat
                             && !subscriptionQuery.data?.users.accountantAssigned
@@ -200,9 +199,12 @@ const UserNewSheet: Component<UserNewSheetProps> = (props) => {
                                     <div class="flex items-center gap-2 flex-wrap">
                                         <h3 class="text-sm font-bold text-heading">Cuenta activa lista para ingresar</h3>
                                         <Badge size="sm" variant="success">Acceso inmediato</Badge>
+                                        <Show when={summary.requirePasswordChange}>
+                                            <Badge size="sm" variant="info">Cambio obligatorio de clave</Badge>
+                                        </Show>
                                     </div>
                                     <p class="text-xs text-muted leading-relaxed">
-                                        Esta es la única vez que se mostrará la contraseña temporal. Cópiala ahora y entrégala al colaborador.
+                                        Cópiala ahora: esta es la única vez que se mostrará la contraseña temporal.
                                     </p>
                                 </div>
                             </div>
@@ -240,12 +242,6 @@ const UserNewSheet: Component<UserNewSheetProps> = (props) => {
                                     </Button>
                                 </div>
                             </div>
-
-                            <Show when={summary.requirePasswordChange}>
-                                <div class="rounded-xl border border-info/20 bg-info/8 px-3.5 py-2.5 text-xs text-muted">
-                                    Al iniciar sesión por primera vez, el sistema bloqueará los módulos hasta que el usuario cambie esta contraseña temporal por una personal.
-                                </div>
-                            </Show>
 
                             <Show when={summary.sendEmailRequested}>
                                 <div

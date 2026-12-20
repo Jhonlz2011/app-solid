@@ -150,7 +150,7 @@ export interface DataTableProps<TData> {
     getRowId?: (row: TData) => string;
 
     // Selection
-    enableRowSelection?: boolean;
+    enableRowSelection?: boolean | ((row: Row<TData>) => boolean);
     rowSelection?: RowSelectionState;
     onRowSelectionChange?: (updater: RowSelectionState | ((prev: RowSelectionState) => RowSelectionState)) => void;
 

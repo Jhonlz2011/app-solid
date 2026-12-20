@@ -12,6 +12,7 @@ import { useTenantSubscription } from '@modules/saas/data/saas.queries';
 // Shared UI
 import { DataTable } from '@shared/ui/DataTable';
 import { PageHeader } from '@overlay/PageHeader';
+import Tooltip from '@overlay/Tooltip';
 import { SearchInput } from '@form/SearchInput';
 import { Tabs, TabsList, TabsTrigger } from '@/shared/ui/form/Tabs';
 import { DropdownMenu } from '@display/DropdownMenu';
@@ -22,6 +23,7 @@ import ConfirmDialog from '@overlay/ConfirmDialog';
 // Feature components
 import RoleCard from '../components/RoleCard';
 import UserDeleteDialog from '../components/UserDeleteDialog';
+import { isSuperadminUser } from '../utils/rbac.helpers';
 
 // Icons
 import { UsersIcon } from '@icons/UsersIcon';
@@ -94,50 +96,32 @@ const UsersRolesPage: Component = () => {
                             {(sub) => {
                                 const isUnlimited = () =>
                                     sub().users.max == null || sub().users.max >= UNLIMITED_SEAT_THRESHOLD;
-                                const canInviteAccountant = () =>
-                                    sub().users.hasFreeAccountantSeat &&
-                                    !sub().users.accountantAssigned &&
-                                    state.auth.canAdd('users');
+                                const licenseTooltip = () => {
+                                    const base = isUnlimited()
+                                        ? `${sub().users.active} licencias activas (plan ilimitado)`
+                                        : `${sub().users.active} de ${sub().users.max} licencias operativas en uso`;
+                                    if (!sub().users.hasFreeAccountantSeat) return base;
+                                    const accState = sub().users.accountantAssigned ? 'asignada' : 'disponible';
+                                    return `${base} · Incluye 1 licencia gratuita de Contador Externo (${accState})`;
+                                };
 
                                 return (
-                                    <div class="flex flex-wrap items-center gap-2 text-xs font-medium ml-auto">
-                                        <div class="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl border border-border bg-surface/50 text-foreground tabular-nums">
-                                            <span
-                                                class="size-2 rounded-full shrink-0"
-                                                classList={{
-                                                    'bg-emerald-500': isUnlimited() || sub().users.active < sub().users.max,
-                                                    'bg-amber-500': !isUnlimited() && sub().users.active === sub().users.max,
-                                                    'bg-rose-500': !isUnlimited() && sub().users.active > sub().users.max,
-                                                }}
-                                            />
-                                            <span>
-                                                Licencias: <strong>{sub().users.active}</strong> / {isUnlimited() ? '∞' : sub().users.max}
-                                            </span>
-                                        </div>
-
-                                        <Show when={sub().users.hasFreeAccountantSeat}>
-                                            <Show
-                                                when={canInviteAccountant()}
-                                                fallback={
-                                                    <div class="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl border border-primary/20 bg-primary/5 text-primary">
-                                                        <span>Contador: {sub().users.accountantAssigned ? 'Asignado' : 'Disponible'}</span>
-                                                    </div>
-                                                }
-                                            >
-                                                <LinkButton
-                                                    to="/users/new"
-                                                    search={(prev: any) => ({ ...prev, tab: 'users', role: 'contador' })}
-                                                    preload="intent"
-                                                    variant="outline"
-                                                    size="sm"
-                                                    flat
-                                                    icon={<PlusIcon class="size-3.5" />}
-                                                    class="h-8 px-3 text-xs border-primary/30 bg-primary/8 hover:bg-primary/15 text-primary"
-                                                >
-                                                    Invitar contador (Gratis)
-                                                </LinkButton>
-                                            </Show>
-                                        </Show>
+                                    <div class="flex items-center ml-auto">
+                                        <Tooltip content={licenseTooltip()} placement="bottom-end">
+                                            <div class="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl border border-border bg-surface/50 text-xs font-medium text-foreground tabular-nums cursor-default select-none">
+                                                <span
+                                                    class="size-2 rounded-full shrink-0"
+                                                    classList={{
+                                                        'bg-emerald-500': isUnlimited() || sub().users.active < sub().users.max,
+                                                        'bg-amber-500': !isUnlimited() && sub().users.active === sub().users.max,
+                                                        'bg-rose-500': !isUnlimited() && sub().users.active > sub().users.max,
+                                                    }}
+                                                />
+                                                <span>
+                                                    <strong>{sub().users.active}</strong> / {isUnlimited() ? '∞' : sub().users.max} licencias
+                                                </span>
+                                            </div>
+                                        </Tooltip>
                                     </div>
                                 );
                             }}
@@ -181,7 +165,7 @@ const UsersRolesPage: Component = () => {
                             }}
                             sorting={state.sorting()}
                             onSortingChange={state.handleSortChange}
-                            enableRowSelection={true}
+                            enableRowSelection={(row) => !isSuperadminUser(row.original) && row.original.id !== state.auth.user()?.id}
                             rowSelection={state.rowSelection()}
                             onRowSelectionChange={state.setRowSelection}
                             getRowId={(row) => String(row.id)}

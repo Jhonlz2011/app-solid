@@ -92,7 +92,7 @@ export const FormDialog: Component<FormDialogProps> = (rawProps) => {
                         <form
                             id={formId}
                             onSubmit={props.onSubmit}
-                            class="px-4 space-y-4 overflow-y-auto flex-1 min-h-0"
+                            class="px-5 py-4 space-y-4 overflow-y-auto flex-1 min-h-0"
                         >
                             {props.children}
                         </form>

@@ -1,13 +1,14 @@
 import { Component, For, Show, createMemo, createSignal } from 'solid-js';
 import type { RoleType } from '@app/schema/dto';
+import { getRoleDisplayLabel } from '@app/schema/utils';
 import Checkbox from '@form/Checkbox';
-import { RoleBadge } from '@display/Badge';
+import { Badge, RoleBadge } from '@display/Badge';
 import { SkeletonLoader } from '@display/SkeletonLoader';
 import { FieldLabel } from '@form/TextField';
 import { SearchInput } from '@form/SearchInput';
-import { getRoleDisplayLabel } from '@app/schema/utils';
+import Tooltip from '@overlay/Tooltip';
 import { useAuth } from '@modules/auth/store/auth.store';
-import { isSuperadminRole } from '../../utils/rbac.helpers';
+import { isAccountantRole, isSuperadminRole } from '../../utils/rbac.helpers';
 import LinkButton from '@form/LinkButton';
 import { PlusIcon } from '@icons/PlusIcon';
 
@@ -18,6 +19,8 @@ export interface UserRolePickerProps {
     onChange: (roleIds: number[]) => void;
     disabled?: boolean;
     showSearch?: boolean;
+    /** Shows inline "Gratis" badge on Contador Externo when the tenant's complimentary slot is open */
+    freeAccountantAvailable?: boolean;
 }
 
 export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
@@ -27,6 +30,16 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
     const isUserSuperadmin = createMemo(() => {
         const superRole = props.roles?.find((r) => isSuperadminRole(r.name));
         return superRole ? (props.selectedRoleIds?.includes(superRole.id) ?? false) : false;
+    });
+
+    const accountantRoleId = createMemo(() =>
+        props.roles?.find((r) => isAccountantRole(r.name))?.id,
+    );
+
+    const qualifiesForFreeAccountant = createMemo(() => {
+        const accId = accountantRoleId();
+        const ids = props.selectedRoleIds ?? [];
+        return Boolean(props.freeAccountantAvailable && accId !== undefined && ids.length === 1 && ids[0] === accId);
     });
 
     const baseRoles = createMemo(() => {
@@ -56,12 +69,15 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
     const selectedCount = () => props.selectedRoleIds?.length ?? 0;
 
     return (
-        <div class="space-y-3">
+        <div class="space-y-2.5">
             <div class="flex items-center justify-between gap-2">
                 <FieldLabel>Roles asignados *</FieldLabel>
                 <div class="flex items-center gap-2">
-                    <Show when={selectedCount() > 0}>
-                        <span class="text-xs text-muted font-normal">
+                    <Show when={qualifiesForFreeAccountant()}>
+                        <Badge size="sm" variant="success">Sin consumo de licencia</Badge>
+                    </Show>
+                    <Show when={selectedCount() > 0 && !qualifiesForFreeAccountant()}>
+                        <span class="text-xs text-muted tabular-nums">
                             {selectedCount()} seleccionado{selectedCount() === 1 ? '' : 's'}
                         </span>
                     </Show>
@@ -93,7 +109,7 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                     <SearchInput
                         value={searchQuery()}
                         onSearch={setSearchQuery}
-                        placeholder="Buscar roles por nombre o descripción..."
+                        placeholder="Buscar roles..."
                         class="w-full"
                     />
                 </Show>
@@ -106,20 +122,21 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                             fallback={<p class="text-sm text-muted">No hay roles disponibles</p>}
                         >
                             <div class="text-center py-6 text-muted bg-surface/30 rounded-xl border border-dashed border-border/50 text-xs">
-                                No se encontraron roles coincidentes con "{searchQuery()}"
+                                Sin coincidencias para "{searchQuery()}"
                             </div>
                         </Show>
                     }
                 >
-                    <div class="space-y-2">
+                    <div class="space-y-1.5">
                         <For each={visibleRoles()}>
                             {(role) => {
                                 const isChecked = () => props.selectedRoleIds?.includes(role.id) ?? false;
                                 const isSuper = () => isSuperadminRole(role.name);
                                 const isLocked = () => isSuper() && isChecked();
+                                const showFreeBadge = () => Boolean(props.freeAccountantAvailable && isAccountantRole(role.name));
                                 return (
                                     <label
-                                        class="flex items-center gap-3 p-3 rounded-xl transition-colors border border-transparent group"
+                                        class="flex items-center gap-3 p-2.5 rounded-xl transition-colors border border-transparent group"
                                         classList={{
                                             'cursor-pointer hover:bg-surface/50 hover:border-border/40': !isLocked(),
                                             'cursor-not-allowed bg-surface/30 opacity-80': isLocked(),
@@ -133,12 +150,17 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                                             disabled={props.disabled || isLocked()}
                                         />
                                         <div class="flex-1 min-w-0">
-                                            <div class="flex items-center gap-2">
+                                            <div class="flex items-center gap-2 flex-wrap">
                                                 <RoleBadge name={role.name} />
                                                 <Show when={isLocked()}>
-                                                    <span class="text-[11px] text-primary font-semibold bg-primary/10 px-2 py-0.5 rounded-md">
-                                                        Propietario
-                                                    </span>
+                                                    <Badge size="sm" variant="primary">Propietario</Badge>
+                                                </Show>
+                                                <Show when={showFreeBadge()}>
+                                                    <Tooltip content="Licencia de cortesía incluida en tu plan si es su único rol">
+                                                        <span>
+                                                            <Badge size="sm" variant="success">Gratis</Badge>
+                                                        </span>
+                                                    </Tooltip>
                                                 </Show>
                                             </div>
                                             <Show when={role.description}>

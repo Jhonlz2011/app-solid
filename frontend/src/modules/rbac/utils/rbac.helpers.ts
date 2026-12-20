@@ -1,5 +1,5 @@
 import { toast } from 'solid-sonner';
-import { SYSTEM_ROLES } from '@app/schema/enums';
+import { SYSTEM_ROLES, type PermissionSlug, type RbacModule } from '@app/schema/enums';
 import { copyToClipboard } from '@shared/utils/clipboard';
 
 export const ACCOUNTANT_BLOCKED_ACTIONS = ['delete', 'destroy'] as const;
@@ -11,10 +11,10 @@ export interface RolePolicySubject {
 
 export interface RolePolicyAuth {
     hasRole: (role: string) => boolean;
-    canRead: (module: string) => boolean;
-    canEdit: (module: string) => boolean;
-    canDelete: (module: string) => boolean;
-    hasPermission: (slug: string) => boolean;
+    canRead: (module: RbacModule) => boolean;
+    canEdit: (module: RbacModule) => boolean;
+    canDelete: (module: RbacModule) => boolean;
+    hasPermission: (slug: PermissionSlug) => boolean;
 }
 
 export interface RolePolicy {

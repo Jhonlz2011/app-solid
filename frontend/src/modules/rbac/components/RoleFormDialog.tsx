@@ -1,10 +1,11 @@
-import { Component, For, Show, createSignal, createEffect, createMemo, on } from 'solid-js';
+import { Component, Show, createSignal, createEffect, createMemo, on } from 'solid-js';
 import { createForm } from '@tanstack/solid-form';
 import { useParams } from '@tanstack/solid-router';
 import { toast } from 'solid-sonner';
 import { FormDialog } from '@/shared/ui/overlay/FormDialog';
 import { useSheetNavigation } from '@shared/hooks/useSheetNavigation';
 import { TextField, FieldLabel } from '@form/TextField';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@form/Select';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import { handleFormApiErrors } from '@shared/utils/form.utils';
 import { PermissionMatrix } from './PermissionMatrix';
@@ -241,6 +242,43 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         (rolesQuery.data ?? []).filter(r => r.name !== SYSTEM_ROLES.SUPERADMIN)
     );
 
+    interface TemplateOption {
+        value: string;
+        label: string;
+        count?: number;
+    }
+
+    const templateOptions = createMemo<TemplateOption[]>(() => [
+        { value: '', label: 'Empezar en blanco' },
+        ...templateRoles().map((role) => ({
+            value: String(role.id),
+            label: getRoleDisplayLabel(role.name),
+            count: role.permissionCount ?? 0,
+        })),
+    ]);
+
+    const selectedTemplateOption = createMemo(
+        () => templateOptions().find((opt) => opt.value === copyingFromId()) ?? templateOptions()[0],
+    );
+
+    const systemNotice = createMemo(() => {
+        if (isSuperadminRole()) {
+            return { tone: 'warning' as const, text: 'Rol propietario del sistema — solo lectura.' };
+        }
+        if (isSystem() && !isCallerSuperadmin()) {
+            return { tone: 'warning' as const, text: 'Rol protegido del sistema — solo el Super Administrador puede editar sus permisos.' };
+        }
+        if (isSystem() && isCallerSuperadmin()) {
+            return {
+                tone: 'info' as const,
+                text: isAccountantRole()
+                    ? 'Rol del sistema: nombre bloqueado y acciones destructivas restringidas.'
+                    : 'Rol del sistema: identificador bloqueado; puedes ajustar sus permisos.',
+            };
+        }
+        return null;
+    });
+
     // ── Handlers ─────────────────────────────────────────────────────────────
     const isBlockedSlug = (slug: string) => {
         const action = slug.split('.')[1] ?? '';
@@ -355,33 +393,20 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                         </div>
                     }
                 >
-                    {/* System role status banners */}
-                    <Show when={isSuperadminRole()}>
-                        <div class="flex items-center gap-2.5 text-xs text-warning bg-warning/10 border border-warning/20 rounded-xl px-4 py-3">
-                            <ShieldIcon class="size-4 shrink-0" />
-                            <span>
-                                El rol <strong>Super Administrador</strong> es el propietario de la empresa y es estrictamente inmutable.
-                            </span>
-                        </div>
-                    </Show>
-
-                    <Show when={isSystem() && !isSuperadminRole() && !isCallerSuperadmin()}>
-                        <div class="flex items-center gap-2.5 text-xs text-warning bg-warning/10 border border-warning/20 rounded-xl px-4 py-3">
-                            <ShieldIcon class="size-4 shrink-0" />
-                            <span>
-                                Este es un rol protegido del sistema. Solo el <strong>Super Administrador</strong> puede modificar sus permisos.
-                            </span>
-                        </div>
-                    </Show>
-
-                    <Show when={isSystem() && !isSuperadminRole() && isCallerSuperadmin()}>
-                        <div class="flex items-center gap-2.5 text-xs text-info bg-info/10 border border-info/20 rounded-xl px-4 py-3">
-                            <ShieldIcon class="size-4 shrink-0" />
-                            <span>
-                                Rol protegido del sistema: su identificador está bloqueado, pero como <strong>Super Administrador</strong> puedes ajustar sus permisos
-                                {isAccountantRole() ? ' (las acciones destructivas permanecen deshabilitadas para Contador).' : '.'}
-                            </span>
-                        </div>
+                    {/* System role status notice (single compact line) */}
+                    <Show when={systemNotice()} keyed>
+                        {(notice) => (
+                            <div
+                                class={`flex items-center gap-2 text-xs rounded-xl px-3.5 py-2.5 border ${
+                                    notice.tone === 'warning'
+                                        ? 'text-warning bg-warning/10 border-warning/20'
+                                        : 'text-info bg-info/10 border-info/20'
+                                }`}
+                            >
+                                <ShieldIcon class="size-4 shrink-0" />
+                                <span>{notice.text}</span>
+                            </div>
+                        )}
                     </Show>
 
                     {/* Name + Description — hidden in permissions-only mode */}
@@ -410,10 +435,10 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                                         field={field}
                                         disabled={isPending() || isReadOnly()}
                                     >
-                                        <TextField.Label>Descripción</TextField.Label>
+                                        <TextField.Label optional>Descripción</TextField.Label>
                                         <TextField.Input
                                             name="description"
-                                            placeholder="Describe las responsabilidades de este rol"
+                                            placeholder="Propósito o alcance del rol"
                                         />
                                         <TextField.ErrorMessage />
                                     </TextField.Root>
@@ -422,28 +447,66 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                         </div>
                     </Show>
 
-                    {/* Copy permissions template selector (create mode only) */}
+                    {/* Copy permissions template selector (create mode only — Kobalte Select) */}
                     <Show when={!isEdit() && templateRoles().length > 0}>
-                        <div class="flex flex-col sm:flex-row sm:items-center gap-2 p-3 rounded-xl border border-border/70 bg-surface/30">
+                        <div class="flex flex-col sm:flex-row sm:items-center gap-2.5 p-3 rounded-xl border border-border/70 bg-surface/30">
                             <div class="flex items-center gap-2 text-xs text-muted shrink-0">
                                 <CopyIcon class="size-4 text-primary" />
-                                <span class="font-medium text-text">Partir de una plantilla:</span>
+                                <span class="font-medium text-text">Plantilla</span>
                             </div>
-                            <select
-                                value={copyingFromId()}
+                            <Select<TemplateOption>
+                                value={selectedTemplateOption()}
+                                onChange={(opt) => {
+                                    const val = opt?.value ?? '';
+                                    if (!val) {
+                                        setCopyingFromId('');
+                                        setSelectedPermSlugs([]);
+                                    } else {
+                                        void handleCopyFromRole(val);
+                                    }
+                                }}
+                                options={templateOptions()}
+                                optionValue="value"
+                                optionTextValue="label"
                                 disabled={isCopyingTemplate() || isPending()}
-                                onChange={(e) => handleCopyFromRole(e.currentTarget.value)}
-                                class="flex-1 h-8 px-2.5 text-xs rounded-lg border border-border bg-card text-text focus:outline-none focus:ring-2 focus:ring-primary/30"
+                                disallowEmptySelection
+                                class="flex-1"
+                                itemComponent={(itemProps) => {
+                                    const opt = itemProps.item.rawValue;
+                                    return (
+                                        <SelectItem item={itemProps.item}>
+                                            <div class="flex items-center justify-between gap-3 w-full">
+                                                <span class="truncate">{opt.label}</span>
+                                                <Show when={opt.count !== undefined}>
+                                                    <span class="text-[11px] text-muted tabular-nums shrink-0">
+                                                        {opt.count} {opt.count === 1 ? 'permiso' : 'permisos'}
+                                                    </span>
+                                                </Show>
+                                            </div>
+                                        </SelectItem>
+                                    );
+                                }}
                             >
-                                <option value="">Empezar en blanco...</option>
-                                <For each={templateRoles()}>
-                                    {(role) => (
-                                        <option value={String(role.id)}>
-                                            Copiar permisos de {getRoleDisplayLabel(role.name)} ({role.permissionCount ?? 0} permisos)
-                                        </option>
-                                    )}
-                                </For>
-                            </select>
+                                <SelectTrigger class="h-9 text-xs px-3">
+                                    <SelectValue<TemplateOption>>
+                                        {(state) => {
+                                            const opt = state.selectedOption();
+                                            if (!opt) return 'Empezar en blanco';
+                                            return (
+                                                <span class="flex items-center gap-2 truncate">
+                                                    <span class="truncate">{opt.label}</span>
+                                                    <Show when={opt.count !== undefined}>
+                                                        <span class="text-muted tabular-nums">
+                                                            ({opt.count} {opt.count === 1 ? 'permiso' : 'permisos'})
+                                                        </span>
+                                                    </Show>
+                                                </span>
+                                            );
+                                        }}
+                                    </SelectValue>
+                                </SelectTrigger>
+                                <SelectContent />
+                            </Select>
                         </div>
                     </Show>
 

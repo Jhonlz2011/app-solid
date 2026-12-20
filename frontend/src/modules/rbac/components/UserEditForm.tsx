@@ -3,6 +3,7 @@ import { createForm } from '@tanstack/solid-form';
 import { UserUpdateSchema, type UserUpdateData } from '@app/schema/frontend';
 import type { RoleType } from '@app/schema/dto';
 import { FieldLabel } from '@form/TextField';
+import { Badge } from '@display/Badge';
 import { EntitySelect } from '@shared/ui/selectors';
 import { FormSubmissionContext, hasFieldError, getFieldError } from '@shared/ui/form/form.types';
 import { handleFormApiErrors } from '@shared/utils/form.utils';
@@ -19,6 +20,7 @@ export interface UserEditFormProps {
     isGlobalUser?: boolean;
     isSelf?: boolean;
     isSuperadmin?: boolean;
+    freeAccountantAvailable?: boolean;
     onSubmit: (values: UserUpdateData) => void | Promise<void>;
     isSubmitting?: boolean;
 }
@@ -59,16 +61,10 @@ export const UserEditForm: Component<UserEditFormProps> = (props) => {
                 {/* ═══ User Identity (Global Read-Only in Tenant RBAC) ═══ */}
                 <div class="space-y-2">
                     <div class="flex items-center justify-between">
-                        <FieldLabel tooltip="Identidad de acceso única del colaborador">
-                            Identidad de la cuenta
-                        </FieldLabel>
-                        <div class="flex items-center gap-1.5">
-                            <Show when={props.isSelf}>
-                                <span class="text-[11px] text-info font-semibold bg-info/10 px-2 py-0.5 rounded-md border border-info/20">
-                                    Tu cuenta
-                                </span>
-                            </Show>
-                        </div>
+                        <FieldLabel>Identidad de la cuenta</FieldLabel>
+                        <Show when={props.isSelf}>
+                            <Badge size="sm" variant="info">Tu cuenta</Badge>
+                        </Show>
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div class="p-3 bg-surface/50 rounded-xl border border-border/60">
@@ -90,6 +86,7 @@ export const UserEditForm: Component<UserEditFormProps> = (props) => {
                             value={field().state.value}
                             onChange={(id) => field().handleChange(id)}
                             label="Persona vinculada"
+                            optional
                             placeholder="Buscar empleado por nombre o identificación..."
                             isEmployee={true}
                             disabled={props.isSubmitting}
@@ -122,6 +119,7 @@ export const UserEditForm: Component<UserEditFormProps> = (props) => {
                                         field().handleBlur();
                                     }}
                                     disabled={props.isSubmitting}
+                                    freeAccountantAvailable={props.freeAccountantAvailable}
                                 />
                                 <Show when={hasError()}>
                                     <p class="text-xs text-danger font-medium mt-1 animate-in fade-in duration-150" role="alert">

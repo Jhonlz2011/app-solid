@@ -60,12 +60,16 @@ export function createUserColumns(handlers: UserColumnHandlers): ColumnDef<UserL
                     onChange={(checked) => table.toggleAllPageRowsSelected(checked)} />
             ),
             cell: ({ row }) => {
-                const isSuperadmin = isSuperadminUser(row.original);
-                if (isSuperadmin) {
+                if (!row.getCanSelect()) {
+                    const isSuperadmin = isSuperadminUser(row.original);
                     return (
                         <div
                             class="size-4 flex items-center justify-center opacity-30 cursor-not-allowed"
-                            title="El propietario de la empresa no puede ser seleccionado para acciones en lote"
+                            title={
+                                isSuperadmin
+                                    ? 'El propietario de la empresa no puede ser seleccionado para acciones en lote'
+                                    : 'No puedes seleccionar tu propia cuenta para acciones en lote'
+                            }
                             onClick={(e) => e.stopPropagation()}
                         >
                             <Checkbox checked={false} disabled />

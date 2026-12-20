@@ -12,12 +12,13 @@ import { BanIcon } from '@icons/BanIcon';
 import { RotateCcwIcon } from '@icons/RotateCcwIcon';
 import { SkeletonLoader } from '@display/SkeletonLoader';
 import { useUser, useRoles } from '../data/users.queries';
+import { useTenantSubscription } from '@modules/saas/data/saas.queries';
 import {
     useUpdateUser,
     useDeactivateUser, useRestoreUser,
 } from '../data/users.mutations';
 import { useAuth } from '@modules/auth/store/auth.store';
-import { isSuperadminUser } from '../utils/rbac.helpers';
+import { isAccountantRole, isSuperadminUser } from '../utils/rbac.helpers';
 import { UserEditForm } from './UserEditForm';
 
 interface UserEditSheetProps {
@@ -34,6 +35,7 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
 
     const userQuery = useUser(userId);
     const rolesQuery = useRoles();
+    const subscriptionQuery = useTenantSubscription();
     const updateMutation = useUpdateUser();
     const deactivateMut = useDeactivateUser();
     const restoreMut = useRestoreUser();
@@ -165,6 +167,12 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
                             isGlobalUser={user.isGlobalUser}
                             isSelf={isCurrentUser()}
                             isSuperadmin={isSuperadmin()}
+                            freeAccountantAvailable={Boolean(
+                                subscriptionQuery.data?.users.hasFreeAccountantSeat && (
+                                    !subscriptionQuery.data?.users.accountantAssigned ||
+                                    (user.roles?.length === 1 && isAccountantRole(user.roles[0]?.name))
+                                )
+                            )}
                             onSubmit={handleSubmit}
                             isSubmitting={isPending()}
                         />

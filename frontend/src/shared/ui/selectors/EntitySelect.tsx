@@ -23,6 +23,7 @@ export interface EntitySelectProps<TValue extends string | null | undefined = st
     value?: TValue;
     onChange?: (id: string | null, entity: EntityPickerType | null) => void;
     label?: string;
+    optional?: boolean;
     tooltip?: string | JSX.Element;
     placeholder?: string;
     field?: FieldLike<TValue>;
@@ -150,7 +151,7 @@ export function EntitySelect<TValue extends string | null | undefined = string |
     return (
         <div class="space-y-1 w-full">
             <Show when={props.label !== undefined}>
-                <FieldLabel tooltip={props.tooltip}>
+                <FieldLabel tooltip={props.tooltip} optional={props.optional}>
                     {props.label}
                 </FieldLabel>
             </Show>
