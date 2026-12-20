@@ -1,4 +1,4 @@
-import { createQuery, createMutation, useQueryClient } from '@tanstack/solid-query';
+import { createQuery, createMutation, queryOptions, useQueryClient } from '@tanstack/solid-query';
 import { saasApi } from './saas.api';
 import type { UpgradePlanBodyType } from '@app/schema/backend';
 
@@ -10,20 +10,27 @@ export const saasKeys = {
     subscription: () => [...saasKeys.all, 'subscription', 'me'] as const,
 };
 
+export const saasQueries = {
+    plans: () =>
+        queryOptions({
+            queryKey: saasKeys.plans(),
+            queryFn: saasApi.getPlans,
+            staleTime: 1000 * 60 * 30, // 30 mins
+        }),
+    subscription: () =>
+        queryOptions({
+            queryKey: saasKeys.subscription(),
+            queryFn: saasApi.getMySubscription,
+            staleTime: 1000 * 60 * 5, // 5 mins
+        }),
+};
+
 export function useSaasPlans() {
-    return createQuery(() => ({
-        queryKey: saasKeys.plans(),
-        queryFn: saasApi.getPlans,
-        staleTime: 1000 * 60 * 30, // 30 mins
-    }));
+    return createQuery(() => saasQueries.plans());
 }
 
 export function useTenantSubscription() {
-    return createQuery(() => ({
-        queryKey: saasKeys.subscription(),
-        queryFn: saasApi.getMySubscription,
-        staleTime: 1000 * 60 * 5, // 5 mins
-    }));
+    return createQuery(() => saasQueries.subscription());
 }
 
 export function useUpgradePlan() {

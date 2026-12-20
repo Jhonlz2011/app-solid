@@ -1,6 +1,6 @@
 import type { UsersFilters } from '@app/schema/dto';
 
-export const DEFAULT_USERS_PAGE_SIZE = 15;
+export const DEFAULT_USERS_PAGE_SIZE = 20;
 
 /**
  * Canonical filter normalizer so TanStack Router loaders, hooks, and next-page prefetches

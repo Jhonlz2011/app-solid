@@ -431,7 +431,7 @@ const EmptyState: Component<{
     message: string;
     cta?: JSX.Element;
 }> = (props) => (
-    <div class="flex flex-col items-center justify-center py-14 text-muted">
+    <div class="flex flex-col items-center justify-center py-14">
         <div class="mb-3">
             {props.icon ?? <BoxIcon class="size-10 text-muted/25" />}
         </div>

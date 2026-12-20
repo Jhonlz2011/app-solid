@@ -5,6 +5,9 @@ import { RoleBadge } from '@display/Badge';
 import { SkeletonLoader } from '@display/SkeletonLoader';
 import { FieldLabel } from '@form/TextField';
 import { SearchInput } from '@form/SearchInput';
+import { getRoleDisplayLabel } from '@app/schema/utils';
+import { useAuth } from '@modules/auth/store/auth.store';
+import { isSuperadminRole } from '../../utils/rbac.helpers';
 import LinkButton from '@form/LinkButton';
 import { PlusIcon } from '@icons/PlusIcon';
 
@@ -18,15 +21,16 @@ export interface UserRolePickerProps {
 }
 
 export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
+    const auth = useAuth();
     const [searchQuery, setSearchQuery] = createSignal('');
 
     const isUserSuperadmin = createMemo(() => {
-        const superRole = props.roles?.find((r) => r.name === 'superadmin');
+        const superRole = props.roles?.find((r) => isSuperadminRole(r.name));
         return superRole ? (props.selectedRoleIds?.includes(superRole.id) ?? false) : false;
     });
 
     const baseRoles = createMemo(() => {
-        return (props.roles ?? []).filter((r) => r.name !== 'superadmin' || isUserSuperadmin());
+        return (props.roles ?? []).filter((r) => !isSuperadminRole(r.name) || isUserSuperadmin());
     });
 
     const visibleRoles = createMemo(() => {
@@ -35,6 +39,7 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
         return baseRoles().filter(
             (r) =>
                 r.name.toLowerCase().includes(query) ||
+                getRoleDisplayLabel(r.name).toLowerCase().includes(query) ||
                 (r.description && r.description.toLowerCase().includes(query))
         );
     });
@@ -60,16 +65,19 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                             {selectedCount()} seleccionado{selectedCount() === 1 ? '' : 's'}
                         </span>
                     </Show>
-                    <LinkButton
-                        to="role/new"
-                        preload="intent"
-                        variant="ghost"
-                        size="sm"
-                        class="h-7 px-2 text-xs text-primary hover:bg-primary/10 gap-1 font-medium"
-                        icon={<PlusIcon class="size-3.5" />}
-                    >
-                        Nuevo
-                    </LinkButton>
+                    <Show when={auth.canAdd('roles')}>
+                        <LinkButton
+                            to="role/new"
+                            preload="intent"
+                            variant="ghost"
+                            size="sm"
+                            flat
+                            class="h-7 px-2 text-xs text-primary hover:bg-primary/10 gap-1 font-medium"
+                            icon={<PlusIcon class="size-3.5" />}
+                        >
+                            Nuevo
+                        </LinkButton>
+                    </Show>
                 </div>
             </div>
 
@@ -107,8 +115,8 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                         <For each={visibleRoles()}>
                             {(role) => {
                                 const isChecked = () => props.selectedRoleIds?.includes(role.id) ?? false;
-                                const isSuperadminRole = () => role.name === 'superadmin';
-                                const isLocked = () => isSuperadminRole() && isChecked();
+                                const isSuper = () => isSuperadminRole(role.name);
+                                const isLocked = () => isSuper() && isChecked();
                                 return (
                                     <label
                                         class="flex items-center gap-3 p-3 rounded-xl transition-colors border border-transparent group"

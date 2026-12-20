@@ -341,8 +341,15 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
         });
     });
 
-    // Pagination options
-    const pageSizes = () => local.pageSizeOptions ?? [10, 20, 30, 50];
+    // Pagination options (always includes active pageSize so Kobalte Select never renders blank)
+    const pageSizes = createMemo(() => {
+        const base = local.pageSizeOptions ?? [10, 20, 30, 50];
+        const current = local.pagination.pageSize;
+        if (current > 0 && !base.includes(current)) {
+            return [...base, current].sort((a, b) => a - b);
+        }
+        return base;
+    });
 
     return (
         <div class={`flex flex-col h-full ${local.class ?? ''}`}>
@@ -489,7 +496,7 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                                     <SelectItem item={itemProps.item}>{itemProps.item.rawValue}</SelectItem>
                                 )}
                             >
-                                <SelectTrigger class="h-8 w-[70px]">
+                                <SelectTrigger class="h-8 min-w-[74px] w-auto px-2.5 text-sm">
                                     <SelectValue<number>>{(state) => state.selectedOption()}</SelectValue>
                                 </SelectTrigger>
                                 <SelectContent />

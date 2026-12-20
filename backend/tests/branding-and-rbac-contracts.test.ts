@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
+import { Elysia } from 'elysia';
 import {
     BRANDING_CSS_VAR_KEYS,
     BRANDING_DEFAULTS,
@@ -11,6 +12,12 @@ import {
     RbacUserUpdateBodySchema,
     UserReferencesResponseSchema,
 } from '@app/schema/backend';
+import { rbac } from '../src/plugins/rbac';
+import { errorHandlerPlugin } from '../src/plugins/error-handler';
+import { auth } from '../src/config/better-auth';
+import { cacheService } from '../src/core/cache';
+import { getRoleById, getAllPermissions } from '../src/modules/rbac/rbac.roles.service';
+import * as entitlementsService from '../src/modules/saas/entitlements.service';
 
 describe('Shared Branding CSS & Asset URL Utilities (@app/schema/utils)', () => {
     test('isSafeAssetUrl accepts HTTPS and root-relative paths while rejecting XSS / breakouts', () => {
@@ -52,5 +59,84 @@ describe('Shared Branding CSS & Asset URL Utilities (@app/schema/utils)', () => 
 
         expect(Object.keys(CheckUserEmailResponseSchema.properties)).toContain('membershipStatus');
         expect(Object.keys(UserReferencesResponseSchema.properties)).toContain('willPurgeStubAccount');
+    });
+});
+
+describe('RBAC optimization, multi-permission macro & OAuth trustedProviders', () => {
+    test('accountLinking.trustedProviders enables implicit linking for both Google and Microsoft', () => {
+        const linking = (auth.options as any)?.account?.accountLinking;
+        expect(linking?.enabled).toBe(true);
+        expect(linking?.requireLocalEmailVerified).toBe(true);
+        expect(linking?.trustedProviders).toEqual(['google', 'microsoft']);
+    });
+
+    test('rbac plugin accepts array of permissions (OR semantics) for read-only permissions catalog', async () => {
+        const makeApp = (perms: string[]) =>
+            new Elysia()
+                .use(errorHandlerPlugin)
+                .derive(() => ({
+                    currentUserId: 'u-1',
+                    currentCompanyId: null,
+                    currentRoles: ['auditor'],
+                    currentPermissions: perms,
+                    mustChangePassword: false,
+                }))
+                .use(rbac)
+                .get('/catalog', () => ({ ok: true }), {
+                    permission: ['permissions.read', 'roles.read'],
+                });
+
+        const resRolesOnly = await makeApp(['roles.read']).handle(new Request('http://localhost/catalog'));
+        expect(resRolesOnly.status).toBe(200);
+
+        const resPermsOnly = await makeApp(['permissions.read']).handle(new Request('http://localhost/catalog'));
+        expect(resPermsOnly.status).toBe(200);
+
+        const resNeither = await makeApp(['users.read']).handle(new Request('http://localhost/catalog'));
+        expect(resNeither.status).toBe(403);
+    });
+
+    test('getRoleById resolves cache-first from getAllRoles and throws 404 when missing', async () => {
+        const fakeRoles = [
+            { id: 28, name: 'superadmin', description: 'Owner', is_system: true, priority: 100, userCount: 1, permissionCount: 201 },
+        ];
+        const spy = spyOn(cacheService, 'getOrSet').mockResolvedValueOnce(fakeRoles as any);
+        try {
+            const role = await getRoleById(28, 1);
+            expect(role.id).toBe(28);
+            expect(role.permissionCount).toBe(201);
+        } finally {
+            spy.mockRestore();
+        }
+
+        const spyMissing = spyOn(cacheService, 'getOrSet').mockResolvedValueOnce(fakeRoles as any);
+        try {
+            await expect(getRoleById(999, 1)).rejects.toThrow('Rol no encontrado');
+        } finally {
+            spyMissing.mockRestore();
+        }
+    });
+
+    test('getAllPermissions returns compact { all } payload without redundant grouped map', async () => {
+        const entSpy = spyOn(entitlementsService, 'getTenantEntitlements').mockResolvedValueOnce({
+            planId: 'pro_monthly',
+            status: 'ACTIVE',
+            features: ['modules.invoicing_sri'],
+        } as any);
+        const cacheSpy = spyOn(cacheService, 'getOrSet').mockResolvedValueOnce([
+            { slug: 'users.read', module: 'users', action: 'read', description: 'Ver usuarios' },
+            { slug: 'manufacturing.read', module: 'manufacturing', action: 'read', description: 'Ver manufactura' },
+        ] as any);
+
+        try {
+            const res = await getAllPermissions(1);
+            expect(Object.keys(res)).toEqual(['all']);
+            expect(res.all).toHaveLength(1);
+            expect(res.all[0].slug).toBe('users.read');
+            expect((res as any).grouped).toBeUndefined();
+        } finally {
+            entSpy.mockRestore();
+            cacheSpy.mockRestore();
+        }
     });
 });

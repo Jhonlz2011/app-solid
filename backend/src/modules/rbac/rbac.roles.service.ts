@@ -216,42 +216,43 @@ export async function getAllRoles(companyId: number) {
 }
 
 /**
- * Get single role by ID with user and permission counts
+ * Unified cache invalidation + SSE broadcast for role mutations (DRY across update/delete/permissions).
+ */
+async function notifyRoleMutation(params: {
+    companyId: number;
+    roleId: number;
+    event: typeof RealtimeEvents.ROLE.UPDATED | typeof RealtimeEvents.ROLE.DELETED;
+    affectedUserIds: string[];
+    invalidateFacets?: boolean;
+}): Promise<void> {
+    const { companyId, roleId, event, affectedUserIds, invalidateFacets = false } = params;
+    const tasks: Array<Promise<unknown>> = [
+        invalidateRolesListCache(companyId),
+        invalidateUsersRbacCache(affectedUserIds, companyId),
+    ];
+    if (invalidateFacets) {
+        tasks.push(invalidateUserFacetsCache(companyId));
+    }
+    await Promise.all(tasks);
+
+    broadcastToTenant(companyId, event, { id: roleId }, RealtimeEvents.ROOMS.USERS);
+    for (const userId of affectedUserIds) {
+        broadcastToUser(userId, RealtimeEvents.USER.RBAC_CHANGED, { userId });
+    }
+}
+
+/**
+ * Get single role by ID with user and permission counts.
+ * Cache-first: resolves from `getAllRoles(companyId)` (Redis-cached 5m, invalidated on every mutation)
+ * eliminating 3 redundant PostgreSQL queries per modal hover/open.
  */
 export async function getRoleById(roleId: number, companyId: number) {
-    return withTenantContext({ companyId }, async (tx) => {
-        const [role] = await tx
-            .select({
-                id: authRoles.id,
-                name: authRoles.name,
-                description: authRoles.description,
-                is_system: authRoles.is_system,
-                priority: sql<number>`COALESCE(${authRoles.priority}, 0)::int`,
-                createdAt: authRoles.createdAt,
-            })
-            .from(authRoles)
-            .where(and(eq(authRoles.id, roleId), eq(authRoles.company_id, companyId)))
-            .limit(1);
-
-        if (!role) {
-            throw new DomainError('Rol no encontrado', 404);
-        }
-
-        const [[userRow], [permRow]] = await Promise.all([
-            tx.select({ count: sql<number>`count(*)::int` })
-                .from(authUserRoles)
-                .where(and(eq(authUserRoles.role_id, roleId), eq(authUserRoles.company_id, companyId))),
-            tx.select({ count: sql<number>`count(*)::int` })
-                .from(authRolePermissions)
-                .where(and(eq(authRolePermissions.role_id, roleId), eq(authRolePermissions.company_id, companyId))),
-        ]);
-
-        return {
-            ...role,
-            userCount: userRow?.count ?? 0,
-            permissionCount: permRow?.count ?? 0,
-        };
-    });
+    const roles = await getAllRoles(companyId);
+    const role = roles.find((r) => r.id === roleId);
+    if (!role) {
+        throw new DomainError('Rol no encontrado', 404);
+    }
+    return role;
 }
 
 /**
@@ -400,16 +401,13 @@ export async function updateRole(
         }
     );
 
-    await Promise.all([
-        invalidateRolesListCache(companyId),
-        invalidateUserFacetsCache(companyId),
-        invalidateUsersRbacCache(usersWithRole.map((u) => u.userId), companyId),
-    ]);
-
-    broadcastToTenant(companyId, RealtimeEvents.ROLE.UPDATED, { id }, RealtimeEvents.ROOMS.USERS);
-    for (const { userId } of usersWithRole) {
-        broadcastToUser(userId, RealtimeEvents.USER.RBAC_CHANGED, { userId });
-    }
+    await notifyRoleMutation({
+        companyId,
+        roleId: id,
+        event: RealtimeEvents.ROLE.UPDATED,
+        affectedUserIds: usersWithRole.map((u) => u.userId),
+        invalidateFacets: true,
+    });
 
     if (currentUserId) {
         logAudit(
@@ -485,16 +483,13 @@ export async function deleteRole(id: number, currentUserId: string | number, com
         return { role: foundRole, usersWithRole: assignedUsers };
     });
 
-    await Promise.all([
-        invalidateUsersRbacCache(usersWithRole.map((u) => u.userId), role.company_id),
-        invalidateUserFacetsCache(companyId),
-        invalidateRolesListCache(companyId),
-    ]);
-
-    broadcastToTenant(companyId, RealtimeEvents.ROLE.DELETED, { id }, RealtimeEvents.ROOMS.USERS);
-    for (const { userId } of usersWithRole) {
-        broadcastToUser(userId, RealtimeEvents.USER.RBAC_CHANGED, { userId });
-    }
+    await notifyRoleMutation({
+        companyId,
+        roleId: id,
+        event: RealtimeEvents.ROLE.DELETED,
+        affectedUserIds: usersWithRole.map((u) => u.userId),
+        invalidateFacets: true,
+    });
 
     if (currentUserId) logAudit(currentUserId, 'DELETE', 'auth_roles', id, undefined, { name: role.name, description: role.description }, companyId);
 
@@ -517,7 +512,7 @@ export async function getAllPermissions(companyId: number) {
     ]);
 
     if (!hasUsableSubscription(ent)) {
-        return { all: [], grouped: {} };
+        return { all: [] };
     }
 
     const allowedModules = resolveAllowedModulesFromFeatures(ent.features);
@@ -529,18 +524,8 @@ export async function getAllPermissions(companyId: number) {
             planAllowed: true,
         }));
 
-    const grouped: Record<string, typeof resultPermissions> = {};
-    for (const perm of resultPermissions) {
-        const moduleName = perm.module;
-        if (!grouped[moduleName]) {
-            grouped[moduleName] = [];
-        }
-        grouped[moduleName].push(perm);
-    }
-
     return {
         all: resultPermissions,
-        grouped,
     };
 }
 
@@ -614,15 +599,12 @@ export async function updateRolePermissions(
         }
     );
 
-    await Promise.all([
-        invalidateUsersRbacCache(usersWithRole.map((u) => u.userId), role.company_id),
-        invalidateRolesListCache(companyId),
-    ]);
-
-    broadcastToTenant(companyId, RealtimeEvents.ROLE.UPDATED, { id: roleId }, RealtimeEvents.ROOMS.USERS);
-    for (const { userId } of usersWithRole) {
-        broadcastToUser(userId, RealtimeEvents.USER.RBAC_CHANGED, { userId });
-    }
+    await notifyRoleMutation({
+        companyId,
+        roleId,
+        event: RealtimeEvents.ROLE.UPDATED,
+        affectedUserIds: usersWithRole.map((u) => u.userId),
+    });
 
     if (currentUserId) {
         logAudit(currentUserId, 'UPDATE', 'auth_role_permissions', roleId, { permissionSlugs: uniqueSlugs }, { permissionSlugs: previousSlugs }, companyId);

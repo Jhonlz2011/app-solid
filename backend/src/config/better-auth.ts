@@ -440,13 +440,13 @@ export const auth = betterAuth({
     // Encrypts OAuth access/refresh/id tokens at rest using AES-256-GCM
     encryptOAuthTokens: true,
     accountLinking: {
-      // Implicit linking enabled for verified local accounts via trusted provider (Google).
+      // Implicit linking enabled for verified local accounts via trusted providers (Google & Microsoft).
       // Accounts with active 2FA are blocked from implicit linking in databaseHooks.account.create.before
       // so OAuth can never bypass an active 2FA policy without first authenticating + linking in Profile.
       enabled: true,
       disableImplicitLinking: false,
       requireLocalEmailVerified: true,
-      trustedProviders: ['google'],
+      trustedProviders: ['google', 'microsoft'],
     },
   },
   hooks: {

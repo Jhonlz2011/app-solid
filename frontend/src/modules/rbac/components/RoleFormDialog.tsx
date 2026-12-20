@@ -9,10 +9,12 @@ import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import { handleFormApiErrors } from '@shared/utils/form.utils';
 import { PermissionMatrix } from './PermissionMatrix';
 import { RoleBadge } from '@display/Badge';
+import { ErrorState } from '@display/ErrorState';
 import { RoleCreateSchema } from '@app/schema/frontend';
 import { SYSTEM_ROLES, type PermissionSlug } from '@app/schema/enums';
 import { getRoleDisplayLabel } from '@app/schema/utils';
 import { useAuth } from '@modules/auth/store/auth.store';
+import { getRolePolicy } from '../utils/rbac.helpers';
 import {
     useRole, useRolePermissions, usePermissions, useRoles,
 } from '../data/users.queries';
@@ -36,8 +38,6 @@ export interface RoleFormDialogProps {
     onClose?: () => void;
 }
 
-const ACCOUNTANT_BLOCKED_ACTIONS = ['delete', 'destroy'] as const;
-
 // =============================================================================
 // Component
 // =============================================================================
@@ -56,7 +56,8 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
     const roleQuery = useRole(() => (isEdit() ? resolvedRoleId() ?? null : null));
     const rolePermsQuery = useRolePermissions(() => (isEdit() ? resolvedRoleId() ?? null : null));
     const allPermsQuery = usePermissions();
-    const rolesQuery = useRoles();
+    // Only needed for the "copy template from role" selector in create mode
+    const rolesQuery = useRoles(() => !isEdit());
 
     // ── Mutations ────────────────────────────────────────────────────────────
     const createMutation = useCreateRole();
@@ -69,16 +70,16 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
     const [copyingFromId, setCopyingFromId] = createSignal<string>('');
     const [isCopyingTemplate, setIsCopyingTemplate] = createSignal(false);
 
-    // ── Derived mutability rules (confirmed with user) ───────────────────────
+    // ── Derived mutability rules (centralized via getRolePolicy) ─────────────
     const roleData = () => roleQuery.data;
-    const isSuperadminRole = () => isEdit() && roleData()?.name === SYSTEM_ROLES.SUPERADMIN;
-    const isAccountantRole = () => isEdit() && roleData()?.name === SYSTEM_ROLES.CONTADOR;
-    const isSystem = () => isEdit() && Boolean(roleData()?.is_system);
-    const isCallerSuperadmin = () => auth.hasRole(SYSTEM_ROLES.SUPERADMIN);
-    // Only superadmin role is strictly immutable; admin & contador are editable ONLY by superadmin
-    const isReadOnly = () => isSuperadminRole() || (isSystem() && !isCallerSuperadmin());
-    const isNameLocked = () => isSystem();
-    const blockedActions = () => (isAccountantRole() ? ACCOUNTANT_BLOCKED_ACTIONS : []);
+    const policy = createMemo(() => getRolePolicy(roleData(), auth, isEdit()));
+    const isSuperadminRole = () => policy().isSuperadmin;
+    const isAccountantRole = () => policy().isAccountant;
+    const isSystem = () => policy().isSystem;
+    const isCallerSuperadmin = () => policy().isCallerSuperadmin;
+    const isReadOnly = () => policy().isReadOnly;
+    const isNameLocked = () => policy().isNameLocked;
+    const blockedActions = () => policy().blockedActions;
 
     // ── TanStack Form ────────────────────────────────────────────────────────
     const form = createForm(() => ({
@@ -207,7 +208,34 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         return 'Guardar Cambios';
     };
 
+    const loadError = () => {
+        if (isEdit() && roleQuery.isError) return roleQuery.error;
+        if (isEdit() && rolePermsQuery.isError) return rolePermsQuery.error;
+        if (allPermsQuery.isError) return allPermsQuery.error;
+        return null;
+    };
+
+    const handleRetryLoad = () => {
+        if (isEdit()) {
+            void roleQuery.refetch();
+            void rolePermsQuery.refetch();
+        }
+        void allPermsQuery.refetch();
+    };
+
     const isReady = () => !isEdit() || (Boolean(roleQuery.data) && !rolePermsQuery.isPending && !allPermsQuery.isPending);
+
+    const allowedPermsMap = createMemo(() => {
+        const map = new Map<string, { slug: string; planAllowed?: boolean }>();
+        for (const perm of allPermsQuery.data?.all ?? []) {
+            if (perm.planAllowed !== false) {
+                map.set(perm.slug, perm);
+            }
+        }
+        return map;
+    });
+
+    const allowedPermsCount = () => allowedPermsMap().size;
 
     const templateRoles = createMemo(() =>
         (rolesQuery.data ?? []).filter(r => r.name !== SYSTEM_ROLES.SUPERADMIN)
@@ -216,13 +244,12 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
     // ── Handlers ─────────────────────────────────────────────────────────────
     const isBlockedSlug = (slug: string) => {
         const action = slug.split('.')[1] ?? '';
-        return (blockedActions() as readonly string[]).includes(action);
+        return blockedActions().includes(action);
     };
 
     const handleToggle = (slug: string) => {
         if (isReadOnly() || isBlockedSlug(slug)) return;
-        const target = allPermsQuery.data?.all?.find(p => p.slug === slug);
-        if (target && target.planAllowed === false) return;
+        if (allowedPermsMap().size > 0 && !allowedPermsMap().has(slug)) return;
         const permSlug = slug as PermissionSlug;
         setSelectedPermSlugs(prev =>
             prev.includes(permSlug) ? prev.filter(s => s !== permSlug) : [...prev, permSlug]
@@ -294,7 +321,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                             <RoleBadge name={roleData()!.name} />
                             <Show when={isPermissionsOnly()}>
                                 <span class="text-xs text-muted tabular-nums">
-                                    {selectedPermSlugs().length}/{allPermsQuery.data?.all?.filter(p => p.planAllowed !== false).length ?? 0}
+                                    {selectedPermSlugs().length}/{allowedPermsCount()}
                                 </span>
                             </Show>
                         </div>
@@ -304,8 +331,20 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                 submitLabel={submitLabel()}
                 isLoading={isPending()}
                 maxWidth="xl"
-                hideFooter={isReadOnly()}
+                hideFooter={isReadOnly() || Boolean(loadError())}
             >
+                <Show
+                    when={!loadError()}
+                    fallback={
+                        <ErrorState
+                            title="No se pudieron cargar los datos del rol"
+                            description={loadError() instanceof Error ? (loadError() as Error).message : 'Ocurrió un error al consultar el servidor.'}
+                            onRetry={handleRetryLoad}
+                            retryLabel="Reintentar"
+                            class="py-8"
+                        />
+                    }
+                >
                 <Show
                     when={isReady()}
                     fallback={
@@ -424,6 +463,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                             blockedActionsReason="El rol Contador no permite acciones destructivas (.delete / .destroy)"
                         />
                     </div>
+                </Show>
                 </Show>
             </FormDialog>
         </FormSubmissionContext.Provider>

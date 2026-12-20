@@ -29,6 +29,7 @@ import {
 import { rbacKeys, DEFAULT_USERS_PAGE_SIZE } from '../data/users.keys';
 import type { RoleType, UserListItemType, UsersFilters } from '@app/schema/dto';
 import { createUserColumns } from '../data/user.columns';
+import { notifyResendInvitationResult } from '../utils/rbac.helpers';
 import type { UsersRouteSearch } from '../users.routes';
 
 // ─── Types & Constants ──────────────────────────────────────────
@@ -150,12 +151,14 @@ export function useUsersState() {
         roles: rolesFilter(),
     });
 
-    // ─── Queries & Mutations ────────────────────────────────────
-    const facetsQuery = useUserFacets(tableState.search, columnFiltersMap);
-    const usersQuery = useUsers(usersFilters);
+    // ─── Queries & Mutations (tab-gated to avoid idle requests) ─
+    const isUsersTab = () => activeTab() === 'users';
+    const isRolesTab = () => activeTab() === 'roles';
+    const facetsQuery = useUserFacets(tableState.search, columnFiltersMap, isUsersTab);
+    const usersQuery = useUsers(usersFilters, isUsersTab);
     getQueryData = () => (usersQuery.data?.data ?? []) as UserListItemType[];
     getQueryMeta = () => usersQuery.data?.meta;
-    const rolesQuery = useRoles();
+    const rolesQuery = useRoles(isRolesTab);
     const deactivateMutation = useDeactivateUser();
     const restoreMutation = useRestoreUser();
     const deleteRoleMutation = useDeleteRole();
@@ -217,32 +220,7 @@ export function useUsersState() {
 
     const handleResendInvitation = (user: UserListItemType) => {
         resendInvitationMutation.mutate(user.id, {
-            onSuccess: (res) => {
-                if (res.emailSent) {
-                    toast.success(`Invitación reenviada a ${user.email}`, {
-                        action: {
-                            label: 'Copiar enlace',
-                            onClick: () => {
-                                copyToClipboard(res.inviteUrl).then(ok => {
-                                    if (ok) toast.success('Enlace de activación copiado');
-                                });
-                            },
-                        },
-                    });
-                } else {
-                    toast.warning(`No se pudo entregar el correo (${res.emailError ?? 'error SMTP'}). Copia el enlace manualmente.`, {
-                        duration: 8000,
-                        action: {
-                            label: 'Copiar enlace',
-                            onClick: () => {
-                                copyToClipboard(res.inviteUrl).then(ok => {
-                                    if (ok) toast.success('Enlace de activación copiado');
-                                });
-                            },
-                        },
-                    });
-                }
-            },
+            onSuccess: (res) => notifyResendInvitationResult(user.email, res),
             onError: (err: any) => toast.error(err?.message || 'Error al reenviar invitación'),
         });
     };

@@ -58,6 +58,8 @@ import {
     BulkStringIdsBodySchema,
 } from '@app/schema/backend';
 
+const parseCsvParam = (val?: string) => val?.split(',').filter(Boolean);
+
 export const rbacRoutes = new Elysia({ prefix: '/rbac', tags: ['RBAC'] })
     .use(tenantGuard)
     .use(mfaStepUp)
@@ -111,10 +113,10 @@ export const rbacRoutes = new Elysia({ prefix: '/rbac', tags: ['RBAC'] })
         body: RolePermissionsUpdateBodySchema,
     })
 
-    // Permissions (read-only)
+    // Permissions (read-only catalog — accessible to users inspecting roles or permissions)
     .get('/permissions', async ({ currentCompanyId }) => {
         return await getAllPermissions(currentCompanyId);
-    }, { permission: 'permissions.read' })
+    }, { permission: ['permissions.read', 'roles.read'] })
 
     // Role users
     .get('/roles/:id/users', async ({ params, currentCompanyId }) => {
@@ -131,13 +133,11 @@ export const rbacRoutes = new Elysia({ prefix: '/rbac', tags: ['RBAC'] })
         params: t.Object({ id: t.Numeric(), userId: t.String() }),
     })
 
-    // Parse arrays
     .get('/users/facets', async ({ query, currentCompanyId }) => {
-        const parseArray = (val?: string) => val?.split(',').filter(Boolean);
         return await getUserFacets({
             search: query.search,
-            isActive: parseArray(query.isActive),
-            roles: parseArray(query.roles),
+            isActive: parseCsvParam(query.isActive),
+            roles: parseCsvParam(query.roles),
         }, currentCompanyId);
     }, {
         permission: 'users.read',
@@ -146,15 +146,14 @@ export const rbacRoutes = new Elysia({ prefix: '/rbac', tags: ['RBAC'] })
 
     // Users with roles (paginated)
     .get('/users', async ({ query, currentCompanyId }) => {
-        const parseArray = (val?: string) => val?.split(',').filter(Boolean);
         return await getAllUsersWithRoles({
             search: query.search,
             page: query.page ? Number(query.page) : undefined,
             limit: query.limit ? Number(query.limit) : undefined,
             sortBy: query.sortBy,
             sortOrder: query.sortOrder as 'asc' | 'desc' | undefined,
-            isActive: parseArray(query.isActive),
-            roles: parseArray(query.roles),
+            isActive: parseCsvParam(query.isActive),
+            roles: parseCsvParam(query.roles),
         }, currentCompanyId);
     }, {
         permission: 'users.read',

@@ -506,12 +506,12 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
                             Boolean(props.freeAccountantSeatAvailable && isExclusiveAccountant());
                         const regularSeatReason = () => {
                             if (!props.hasFreeAccountantSeat) {
-                                return 'Tu plan actual no incluye asiento de cortesía para contador externo; este usuario ocupará un asiento operativo regular.';
+                                return 'Tu plan actual no incluye licencia de cortesía para contador externo; este usuario ocupará una licencia operativa regular.';
                             }
                             if (!isExclusiveAccountant()) {
-                                return 'El asiento gratuito aplica únicamente si el usuario tiene el rol Contador como único rol. Al combinar roles ocupará un asiento operativo regular.';
+                                return 'La licencia gratuita aplica únicamente si el usuario tiene el rol Contador como único rol. Al combinar roles ocupará una licencia operativa regular.';
                             }
-                            return 'El asiento gratuito de contador externo ya está ocupado en esta empresa; este usuario ocupará un asiento operativo regular.';
+                            return 'La licencia gratuita de contador externo ya está ocupada en esta empresa; este usuario ocupará una licencia operativa regular.';
                         };
 
                         return (
@@ -531,8 +531,8 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
                                     <div class="p-3 bg-primary/10 border border-primary/25 rounded-xl flex items-start gap-2.5 text-xs text-primary animate-in fade-in slide-in-from-top-1 duration-200 mt-2">
                                         <SparklesIcon class="size-4 shrink-0 mt-0.5 text-primary" />
                                         <div>
-                                            <strong class="font-semibold block">Asiento Gratuito de Contador Externo</strong>
-                                            <span>Este usuario ocupará el slot de cortesía incluido en tu plan y no consumirá asientos operativos regulares.</span>
+                                            <strong class="font-semibold block">Licencia Gratuita de Contador Externo</strong>
+                                            <span>Este usuario ocupará el cupo de cortesía incluido en tu plan y no consumirá licencias operativas regulares.</span>
                                         </div>
                                     </div>
                                 </Show>
@@ -541,7 +541,7 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
                                     <div class="p-3 bg-surface border border-border rounded-xl flex items-start gap-2.5 text-xs text-muted animate-in fade-in slide-in-from-top-1 duration-200 mt-2">
                                         <AlertTriangleIcon class="size-4 shrink-0 mt-0.5 text-amber-500" />
                                         <div>
-                                            <strong class="font-semibold text-heading block">Asiento operativo regular</strong>
+                                            <strong class="font-semibold text-heading block">Licencia operativa regular</strong>
                                             <span>{regularSeatReason()}</span>
                                         </div>
                                     </div>

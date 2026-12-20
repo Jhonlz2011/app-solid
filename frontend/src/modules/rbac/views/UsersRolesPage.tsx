@@ -5,9 +5,7 @@
  * This component only handles layout and wiring of sub-components.
  */
 import { Component, For, Show } from 'solid-js';
-import { toast } from 'solid-sonner';
 import { Outlet } from '@tanstack/solid-router';
-// import { useIsMobile } from '@shared/hooks/useIsMobile';
 import { useUsersState } from '../hooks/useUsersState';
 import { useTenantSubscription } from '@modules/saas/data/saas.queries';
 
@@ -19,7 +17,6 @@ import { Tabs, TabsList, TabsTrigger } from '@/shared/ui/form/Tabs';
 import { DropdownMenu } from '@display/DropdownMenu';
 import { DataTableSelectionBar, SelectionBarAction, SelectionBarSeparator } from '@shared/ui/DataTable/DataTableSelectionBar';
 import { DataTableColumnVisibility } from '@shared/ui/DataTable/DataTableColumnVisibility';
-import Button from '@form/Button';
 import LinkButton from '@form/LinkButton';
 import ConfirmDialog from '@overlay/ConfirmDialog';
 // Feature components
@@ -31,24 +28,19 @@ import { UsersIcon } from '@icons/UsersIcon';
 import { IdCardIcon } from '@icons/IdCardIcon';
 import { UserKeyIcon } from '@icons/UserKeyIcon';
 import { PlusIcon } from '@icons/PlusIcon';
-import { TrashIcon } from '@icons/TrashIcon';
 import { BanIcon } from '@icons/BanIcon';
 import { CopyIcon } from '@icons/CopyIcon';
 import { RotateCcwIcon } from '@icons/RotateCcwIcon';
 import { ChevronsUpDownIcon } from '@icons/ChevronsUpDownIcon';
 
+const UNLIMITED_SEAT_THRESHOLD = 999_999;
 
 const UsersRolesPage: Component = () => {
-    // const isMobile = useIsMobile();
-    // const navigate = useNavigate();
     const state = useUsersState();
     const subscriptionQuery = useTenantSubscription();
 
     return (
         <div class="h-full flex flex-col bg-linear-to-br from-background via-background to-surface/20">
-            {/* Native Deep-Nested Routes for User and Role Modals */}
-            <Outlet />
-
             {/* Header */}
             <div class="shrink-0 p-3 sm:p-4 space-y-4">
                 <PageHeader
@@ -99,38 +91,56 @@ const UsersRolesPage: Component = () => {
                         <DataTableColumnVisibility table={state.tableInstance()} />
 
                         <Show when={subscriptionQuery.data}>
-                            {(sub) => (
-                                <div class="flex flex-wrap items-center gap-2 text-xs font-medium ml-auto">
-                                    <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-surface/50 text-foreground">
-                                        <span
-                                            class="size-2 rounded-full"
-                                            classList={{
-                                                'bg-emerald-500': sub().users.active < sub().users.max,
-                                                'bg-amber-500': sub().users.active === sub().users.max,
-                                                'bg-rose-500': sub().users.active > sub().users.max,
-                                            }}
-                                        />
-                                        <span>Asientos: <strong>{sub().users.active}</strong> / {sub().users.max}</span>
-                                    </div>
+                            {(sub) => {
+                                const isUnlimited = () =>
+                                    sub().users.max == null || sub().users.max >= UNLIMITED_SEAT_THRESHOLD;
+                                const canInviteAccountant = () =>
+                                    sub().users.hasFreeAccountantSeat &&
+                                    !sub().users.accountantAssigned &&
+                                    state.auth.canAdd('users');
 
-                                    <Show when={sub().users.hasFreeAccountantSeat}>
-                                        <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-primary/20 bg-primary/5 text-primary">
-                                            <span>Contador: {sub().users.accountantAssigned ? 'Asignado' : 'Slot Libre'}</span>
+                                return (
+                                    <div class="flex flex-wrap items-center gap-2 text-xs font-medium ml-auto">
+                                        <div class="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl border border-border bg-surface/50 text-foreground tabular-nums">
+                                            <span
+                                                class="size-2 rounded-full shrink-0"
+                                                classList={{
+                                                    'bg-emerald-500': isUnlimited() || sub().users.active < sub().users.max,
+                                                    'bg-amber-500': !isUnlimited() && sub().users.active === sub().users.max,
+                                                    'bg-rose-500': !isUnlimited() && sub().users.active > sub().users.max,
+                                                }}
+                                            />
+                                            <span>
+                                                Licencias: <strong>{sub().users.active}</strong> / {isUnlimited() ? '∞' : sub().users.max}
+                                            </span>
                                         </div>
-                                    </Show>
 
-                                    <Show when={sub().users.hasFreeAccountantSeat && !sub().users.accountantAssigned && state.auth.canAdd('users')}>
-                                        <LinkButton
-                                            to="/users/new"
-                                            search={(prev: any) => ({ ...prev, tab: 'users', role: 'contador' })}
-                                            preload="intent"
-                                            class="text-xs h-7 px-2.5 bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30"
-                                        >
-                                            + Invitar Contador
-                                        </LinkButton>
-                                    </Show>
-                                </div>
-                            )}
+                                        <Show when={sub().users.hasFreeAccountantSeat}>
+                                            <Show
+                                                when={canInviteAccountant()}
+                                                fallback={
+                                                    <div class="h-8 inline-flex items-center gap-1.5 px-3 rounded-xl border border-primary/20 bg-primary/5 text-primary">
+                                                        <span>Contador: {sub().users.accountantAssigned ? 'Asignado' : 'Disponible'}</span>
+                                                    </div>
+                                                }
+                                            >
+                                                <LinkButton
+                                                    to="/users/new"
+                                                    search={(prev: any) => ({ ...prev, tab: 'users', role: 'contador' })}
+                                                    preload="intent"
+                                                    variant="outline"
+                                                    size="sm"
+                                                    flat
+                                                    icon={<PlusIcon class="size-3.5" />}
+                                                    class="h-8 px-3 text-xs border-primary/30 bg-primary/8 hover:bg-primary/15 text-primary"
+                                                >
+                                                    Invitar contador (Gratis)
+                                                </LinkButton>
+                                            </Show>
+                                        </Show>
+                                    </div>
+                                );
+                            }}
                         </Show>
                     </div>
                 </Show>
@@ -192,40 +202,42 @@ const UsersRolesPage: Component = () => {
                 </Show>
 
                 <Show when={state.activeTab() === 'roles'}>
-                    <Show
-                        when={!state.rolesQuery.isPending}
-                        fallback={
-                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                                <For each={Array(6)}>
-                                    {() => <div class="h-44 bg-surface rounded-2xl animate-pulse" />}
-                                </For>
-                            </div>
-                        }
-                    >
+                    <div class="h-full overflow-y-auto pr-1 pb-2">
                         <Show
-                            when={state.filteredRoles().length > 0}
+                            when={!state.rolesQuery.isPending}
                             fallback={
-                                <div class="flex flex-col items-center justify-center py-20 text-center">
-                                    <IdCardIcon class="size-10 opacity-20 mb-4" />
-                                    <p class="text-muted">
-                                        {state.rolesSearch() ? 'Sin resultados para la búsqueda' : 'No hay roles definidos'}
-                                    </p>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                                    <For each={Array(6)}>
+                                        {() => <div class="h-44 bg-surface rounded-2xl animate-pulse" />}
+                                    </For>
                                 </div>
                             }
                         >
-                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                                <For each={state.filteredRoles()}>
-                                    {(role) => (
-                                        <RoleCard
-                                            role={role}
-                                            onPrefetch={() => state.handlePrefetchRole(role)}
-                                            onDelete={() => state.handleDeleteRole(role)}
-                                        />
-                                    )}
-                                </For>
-                            </div>
+                            <Show
+                                when={state.filteredRoles().length > 0}
+                                fallback={
+                                    <div class="flex flex-col items-center justify-center py-20 text-center">
+                                        <IdCardIcon class="size-10 opacity-20 mb-4" />
+                                        <p class="text-muted">
+                                            {state.rolesSearch() ? 'Sin resultados para la búsqueda' : 'No hay roles definidos'}
+                                        </p>
+                                    </div>
+                                }
+                            >
+                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                                    <For each={state.filteredRoles()}>
+                                        {(role) => (
+                                            <RoleCard
+                                                role={role}
+                                                onPrefetch={() => state.handlePrefetchRole(role)}
+                                                onDelete={() => state.handleDeleteRole(role)}
+                                            />
+                                        )}
+                                    </For>
+                                </div>
+                            </Show>
                         </Show>
-                    </Show>
+                    </div>
                 </Show>
             </div>
 
@@ -279,7 +291,6 @@ const UsersRolesPage: Component = () => {
             <UserDeleteDialog
                 user={state.deleteTarget()}
                 onClose={() => state.setDeleteTarget(null)}
-                onSuccess={() => toast.success('Usuario eliminado')}
             />
             <ConfirmDialog
                 isOpen={state.showBulkDeleteConfirm()}
@@ -307,6 +318,9 @@ const UsersRolesPage: Component = () => {
                 description={`¿Eliminar "${state.confirmDeleteRole()?.name}"? Esta acción no se puede deshacer.`}
                 variant="danger"
             />
+
+            {/* Native Deep-Nested Routes for User and Role Modals */}
+            <Outlet />
         </div>
     );
 };

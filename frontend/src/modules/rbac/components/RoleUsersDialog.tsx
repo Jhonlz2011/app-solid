@@ -6,6 +6,7 @@ import { FormDialog } from '@/shared/ui/overlay/FormDialog';
 import { useSheetNavigation } from '@shared/hooks/useSheetNavigation';
 import { Avatar } from '@/shared/ui/display/Avatar';
 import { RoleBadge } from '@display/Badge';
+import { ErrorState } from '@display/ErrorState';
 import { SearchInput } from '@form/SearchInput';
 import Button from '@form/Button';
 import ConfirmDialog from '@overlay/ConfirmDialog';
@@ -25,7 +26,7 @@ import {
     useAssignUserRoles,
 } from '../data/users.mutations';
 import { useAuth } from '@/modules/auth/store/auth.store';
-import { isSuperadminRole } from '../utils/rbac.helpers';
+import { getRolePolicy, isSuperadminUser } from '../utils/rbac.helpers';
 import type { RoleUserType } from '@app/schema/dto';
 
 // =============================================================================
@@ -51,8 +52,9 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
     const resolvedRoleId = () => props.roleId ?? (params()?.roleId ? Number(params().roleId) : null);
     const roleQuery = useRole(resolvedRoleId);
     const resolvedRoleName = () => props.roleName || roleQuery.data?.name || 'Rol';
-    const canAssignUsers = () => auth.canEdit('users') && auth.canRead('users') && !isSuperadminRole(resolvedRoleName());
-    const canRemoveUsers = () => auth.canEdit('users') && !isSuperadminRole(resolvedRoleName());
+    const policy = createMemo(() => getRolePolicy({ name: resolvedRoleName(), is_system: roleQuery.data?.is_system }, auth));
+    const canAssignUsers = () => policy().canManageUsers && auth.canRead('users');
+    const canRemoveUsers = () => policy().canManageUsers;
 
     // ── Queries ───────────────────────────────────────────────────────────
     const queryClient = useQueryClient();
@@ -107,9 +109,7 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
         const all = allUsersQuery.data?.data ?? [];
         return all.filter(u => {
             if (assignedUserIds().has(u.id)) return false;
-            // Exclude users with superadmin role
-            const hasSuperadmin = u.roles?.some((r: any) => r.name === 'superadmin');
-            if (hasSuperadmin) return false;
+            if (isSuperadminUser(u)) return false;
             return true;
         });
     });
@@ -237,6 +237,25 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
 
                     {/* Current users list */}
                     <Show
+                        when={!roleUsersQuery.isError && !roleQuery.isError}
+                        fallback={
+                            <ErrorState
+                                title="No se pudieron cargar los usuarios del rol"
+                                description={
+                                    (roleUsersQuery.error ?? roleQuery.error) instanceof Error
+                                        ? ((roleUsersQuery.error ?? roleQuery.error) as Error).message
+                                        : 'Ocurrió un error al consultar el servidor.'
+                                }
+                                onRetry={() => {
+                                    void roleQuery.refetch();
+                                    void roleUsersQuery.refetch();
+                                }}
+                                retryLabel="Reintentar"
+                                class="py-6"
+                            />
+                        }
+                    >
+                    <Show
                         when={!roleUsersQuery.isPending}
                         fallback={
                             <div class="space-y-2">
@@ -281,6 +300,7 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
                                 </For>
                             </div>
                         </Show>
+                    </Show>
                     </Show>
 
                     {/* Footer count */}

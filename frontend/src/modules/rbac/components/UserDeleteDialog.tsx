@@ -1,4 +1,5 @@
 import { Component, createSignal } from 'solid-js';
+import { toast } from 'solid-sonner';
 import { useAuth } from '@/modules/auth/store/auth.store';
 import { useCheckUserReferences } from '../data/users.queries';
 import {
@@ -15,7 +16,7 @@ import { isSuperadminUser } from '../utils/rbac.helpers';
 export interface UserDeleteDialogProps {
     user: UserListItemType | null;
     onClose: () => void;
-    onSuccess?: () => void;
+    onSuccess?: (mode: 'soft' | 'hard') => void;
 }
 
 const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
@@ -51,10 +52,25 @@ const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
             return;
         }
         const id = props.user.id;
+        const willPurgeStub = Boolean((refsQuery.data as UserReferencesType | undefined)?.willPurgeStubAccount);
         if (confirmedMode === 'hard') {
-            hardDeleteMutation.mutate(id, { onSuccess: () => { props.onSuccess?.(); props.onClose(); } });
+            hardDeleteMutation.mutate(id, {
+                onSuccess: () => {
+                    toast.success(willPurgeStub ? 'Invitación cancelada correctamente' : 'Usuario desvinculado de la empresa');
+                    props.onSuccess?.('hard');
+                    props.onClose();
+                },
+                onError: (err: any) => toast.error(err?.message || 'Error al desvincular usuario'),
+            });
         } else {
-            deactivateMutation.mutate(id, { onSuccess: () => { props.onSuccess?.(); props.onClose(); } });
+            deactivateMutation.mutate(id, {
+                onSuccess: () => {
+                    toast.success('Acceso del usuario desactivado');
+                    props.onSuccess?.('soft');
+                    props.onClose();
+                },
+                onError: (err: any) => toast.error(err?.message || 'Error al desactivar usuario'),
+            });
         }
     };
 

@@ -177,20 +177,40 @@ export const PermissionMatrix: Component<PermissionMatrixProps> = (props) => {
     const expandAll = () => setExpandedModules(new Set(Array.from(groupedByModule().keys())));
     const collapseAll = () => setExpandedModules(new Set<string>());
 
-    const selectablePerms = (perms: PermissionItem[]) =>
-        perms.filter(p => !isActionBlocked(p.action || p.slug.split('.')[1] || ''));
+    // Single O(N) memoized pass for per-module selection counts & checkbox states
+    const moduleStats = createMemo(() => {
+        const stats = new Map<string, { selected: number; state: 'none' | 'some' | 'all' }>();
+        const blocked = blockedSet();
+        const selectedSlugs = props.selectedSlugs;
 
-    const moduleState = (perms: PermissionItem[]) => {
-        const eligible = selectablePerms(perms);
-        if (eligible.length === 0) return 'none' as const;
-        let selected = 0;
-        for (const p of eligible) {
-            if (props.selectedSlugs.has(p.slug)) selected++;
+        for (const [moduleName, perms] of groupedByModule().entries()) {
+            let selectedTotal = 0;
+            let eligibleTotal = 0;
+            let eligibleSelected = 0;
+
+            for (const p of perms) {
+                const isSelected = selectedSlugs.has(p.slug);
+                if (isSelected) selectedTotal++;
+
+                const action = p.action || p.slug.split('.')[1] || '';
+                if (!blocked.has(action)) {
+                    eligibleTotal++;
+                    if (isSelected) eligibleSelected++;
+                }
+            }
+
+            const state: 'none' | 'some' | 'all' =
+                eligibleTotal === 0 || eligibleSelected === 0
+                    ? 'none'
+                    : eligibleSelected === eligibleTotal
+                        ? 'all'
+                        : 'some';
+
+            stats.set(moduleName, { selected: selectedTotal, state });
         }
-        if (selected === 0) return 'none' as const;
-        if (selected === eligible.length) return 'all' as const;
-        return 'some' as const;
-    };
+
+        return stats;
+    });
 
     // Quick preset handlers
     const handleSelectReadOnly = () => {
@@ -298,9 +318,10 @@ export const PermissionMatrix: Component<PermissionMatrixProps> = (props) => {
                             <div class="space-y-1.5">
                                 <For each={category.modules}>
                                     {(group) => {
-                                        const state = () => moduleState(group.perms);
+                                        const stat = () => moduleStats().get(group.module) ?? { selected: 0, state: 'none' as const };
+                                        const state = () => stat().state;
                                         const isExpanded = () => expandedModules().has(group.module);
-                                        const selectedInMod = () => group.perms.filter(p => props.selectedSlugs.has(p.slug)).length;
+                                        const selectedInMod = () => stat().selected;
 
                                         return (
                                             <div class="border border-border/80 rounded-xl overflow-hidden bg-card">

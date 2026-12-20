@@ -15,12 +15,12 @@ import { DeviceIcon } from '@icons/DeviceIcon';
 import { UserHistoryIcon } from '@icons/UserHistoryIcon';
 import { MailIcon } from '@icons/MailIcon';
 import { toast } from 'solid-sonner';
-import { copyToClipboard } from '@shared/utils/clipboard';
 
 import { InfoRow } from '@/shared/ui/display/InfoRow';
 import { useAuth } from '@modules/auth/store/auth.store';
 import { useUser } from '../data/users.queries';
 import { useResendUserInvitation } from '../data/users.mutations';
+import { notifyResendInvitationResult } from '../utils/rbac.helpers';
 
 // ── Extracted Sub-Components ──
 import UserSessionsTab from './show/UserSessionsTab';
@@ -46,32 +46,7 @@ const UserShowPanel: Component<UserShowPanelProps> = (props) => {
 
     const handleResendInvitation = (id: string, email: string) => {
         resendMutation.mutate(id, {
-            onSuccess: (res) => {
-                if (res.emailSent) {
-                    toast.success(`Invitación reenviada a ${email}`, {
-                        action: {
-                            label: 'Copiar enlace',
-                            onClick: () => {
-                                copyToClipboard(res.inviteUrl).then(ok => {
-                                    if (ok) toast.success('Enlace copiado');
-                                });
-                            },
-                        },
-                    });
-                } else {
-                    toast.warning(`No se entregó el correo (${res.emailError ?? 'error SMTP'}). Copia el enlace manualmente.`, {
-                        duration: 8000,
-                        action: {
-                            label: 'Copiar enlace',
-                            onClick: () => {
-                                copyToClipboard(res.inviteUrl).then(ok => {
-                                    if (ok) toast.success('Enlace copiado');
-                                });
-                            },
-                        },
-                    });
-                }
-            },
+            onSuccess: (res) => notifyResendInvitationResult(email, res),
             onError: (err: any) => toast.error(err?.message || 'Error al reenviar invitación'),
         });
     };

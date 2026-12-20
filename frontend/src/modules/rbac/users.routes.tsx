@@ -2,8 +2,7 @@ import { createRoute, redirect } from '@tanstack/solid-router';
 import { queryClient } from '@shared/lib/queryClient';
 import { rbacQueries } from './data/users.queries';
 import { DEFAULT_USERS_PAGE_SIZE } from './data/users.keys';
-import { saasKeys } from '@modules/saas/data/saas.queries';
-import { saasApi } from '@modules/saas/data/saas.api';
+import { saasQueries } from '@modules/saas/data/saas.queries';
 import { createUserModals } from '@shared/routes/users.factory';
 import { createRoleModals } from '@shared/routes/roles.factory';
 import { createEmployeeModals } from '@shared/routes/employees.factory';
@@ -75,6 +74,7 @@ export const createUsersRoutes = (layoutRoute: any) => {
             }
         },
         loaderDeps: ({ search }) => ({
+            tab: search.tab ?? 'users',
             page: search.page ?? 1,
             limit: search.limit ?? DEFAULT_USERS_PAGE_SIZE,
             search: search.search,
@@ -84,16 +84,16 @@ export const createUsersRoutes = (layoutRoute: any) => {
             roles: search.roles,
         }),
         loader: ({ deps }) => {
-            queryClient.ensureQueryData(rbacQueries.list(deps));
-            queryClient.ensureQueryData(rbacQueries.roles());
-            queryClient.ensureQueryData(
-                rbacQueries.facets(deps.search, { isActive: deps.isActive, roles: deps.roles })
-            );
-            queryClient.ensureQueryData({
-                queryKey: saasKeys.subscription(),
-                queryFn: saasApi.getMySubscription,
-                staleTime: 1000 * 60 * 5,
-            });
+            if (deps.tab === 'roles') {
+                void queryClient.prefetchQuery(rbacQueries.roles());
+            } else {
+                const { tab: _tab, ...listDeps } = deps;
+                void queryClient.prefetchQuery(rbacQueries.list(listDeps));
+                void queryClient.prefetchQuery(
+                    rbacQueries.facets(deps.search, { isActive: deps.isActive, roles: deps.roles })
+                );
+                void queryClient.prefetchQuery(saasQueries.subscription());
+            }
         },
         staleTime: Infinity, // TanStack Router: don't re-run loader once loaded (TanStack Query handles freshness)
         component: UsersRolesPage,

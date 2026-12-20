@@ -19,8 +19,8 @@ import ActionMenu from '@shared/ui/overlay/ActionMenu';
 import { BanIcon } from '@icons/BanIcon';
 import { MailIcon } from '@icons/MailIcon';
 import { useAuth } from '@/modules/auth/store/auth.store';
-import { SYSTEM_ROLES } from '@app/schema/enums';
 import { getRoleDisplayLabel } from '@app/schema/utils';
+import { isSuperadminUser } from '../utils/rbac.helpers';
 
 /** Filter configuration for a single column - uses accessors for SolidJS reactivity */
 export interface ColumnFilterConfig {
@@ -60,7 +60,7 @@ export function createUserColumns(handlers: UserColumnHandlers): ColumnDef<UserL
                     onChange={(checked) => table.toggleAllPageRowsSelected(checked)} />
             ),
             cell: ({ row }) => {
-                const isSuperadmin = row.original.roles?.some((r: any) => r.name === 'superadmin') ?? false;
+                const isSuperadmin = isSuperadminUser(row.original);
                 if (isSuperadmin) {
                     return (
                         <div
@@ -137,7 +137,7 @@ export function createUserColumns(handlers: UserColumnHandlers): ColumnDef<UserL
             cell: (info) => {
                 const auth = useAuth();
                 const canInspectRolePermissions = () =>
-                    auth.canRead('roles') || auth.canEdit('roles') || auth.canRead('permissions');
+                    auth.canRead('roles') || auth.canEdit('roles');
                 return (
                     <div class="flex flex-wrap gap-1">
                         <Show
@@ -298,7 +298,7 @@ export function createUserColumns(handlers: UserColumnHandlers): ColumnDef<UserL
             cell: (info) => {
                 const user = info.row.original;
                 const auth = useAuth();
-                const isSuperadmin = user.roles?.some((r: any) => r.name === 'superadmin' || r.name === SYSTEM_ROLES.SUPERADMIN) ?? false;
+                const isSuperadmin = isSuperadminUser(user);
                 const isSelf = user.id === auth.user()?.id;
                 const canDeactivate = !isSuperadmin && !isSelf;
                 const isPendingInvite = user.membershipStatus === 'PENDING';

@@ -16,8 +16,8 @@ export const createUserModals = (parentRoute: any, basePath = '') =>
         idParam: 'userId',
         components: { New: LazyUserNewRoute, Show: LazyUserShowRoute, Edit: LazyUserEditRoute },
         detail: { queryKey: rbacKeys.user, queryFn: usersApi.getUser, staleTime: 1000 * 60 * 5 },
-        nestInNew: (newRoute) => createRoleModals(newRoute, 'role'),
-        nestInEdit: (editRoute) => createRoleModals(editRoute, 'role'),
+        nestInNew: (newRoute) => createRoleModals(newRoute, 'role', { onlyNew: true }),
+        nestInEdit: (editRoute) => createRoleModals(editRoute, 'role', { onlyNew: true }),
         editPreload: async () => {
             await queryClient.prefetchQuery(rbacQueries.roles());
         },

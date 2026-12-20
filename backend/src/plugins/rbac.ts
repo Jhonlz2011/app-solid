@@ -6,8 +6,9 @@ import { getTenantEntitlements, hasUsableSubscription } from '../modules/saas/en
 
 export type RbacPermissionConfig =
   | PermissionSlug
+  | PermissionSlug[]
   | {
-    slug: PermissionSlug;
+    slug: PermissionSlug | PermissionSlug[];
     allowWhenBillingBlocked?: boolean;
   };
 
@@ -22,9 +23,12 @@ export type RbacPermissionConfig =
 export const rbac = new Elysia({ name: 'rbac' })
   .macro({
     permission(config: RbacPermissionConfig) {
-      const slug = typeof config === 'string' ? config : config.slug;
-      const allowWhenBillingBlocked = typeof config === 'string' ? false : Boolean(config.allowWhenBillingBlocked);
-      const moduleName = slug.split('.')[0] as RbacModule;
+      const rawSlugs = typeof config === 'string' || Array.isArray(config) ? config : config.slug;
+      const slugs = Array.isArray(rawSlugs) ? rawSlugs : [rawSlugs];
+      const allowWhenBillingBlocked = typeof config === 'string' || Array.isArray(config)
+        ? false
+        : Boolean(config.allowWhenBillingBlocked);
+      const moduleNames = [...new Set(slugs.map((s) => s.split('.')[0] as RbacModule))];
 
       return {
         async beforeHandle(ctx: Record<string, unknown>) {
@@ -64,9 +68,9 @@ export const rbac = new Elysia({ name: 'rbac' })
             }
 
             const allowedModules = resolveAllowedModulesFromFeatures(entitlements.features);
-            if (!allowedModules.has(moduleName)) {
+            if (!moduleNames.some((mod) => allowedModules.has(mod))) {
               throw new DomainError(
-                `El módulo '${moduleName}' no está incluido en tu plan actual.`,
+                `El módulo '${moduleNames[0]}' no está incluido en tu plan actual.`,
                 403,
                 { code: 'FEATURE_NOT_IN_PLAN' },
               );
@@ -77,8 +81,8 @@ export const rbac = new Elysia({ name: 'rbac' })
           if (currentRoles?.includes(SYSTEM_ROLES.SUPERADMIN)) {
             return;
           }
-          if (!currentPermissions?.includes(slug)) {
-            throw new ForbiddenError(`Permiso denegado: ${slug}`);
+          if (!slugs.some((slug) => currentPermissions?.includes(slug))) {
+            throw new ForbiddenError(`Permiso denegado: ${slugs.join(' | ')}`);
           }
         },
       };

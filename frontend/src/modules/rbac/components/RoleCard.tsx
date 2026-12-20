@@ -1,8 +1,8 @@
 import { Component, JSX, Show } from 'solid-js';
 import { Link } from '@tanstack/solid-router';
 import type { RoleType } from '@app/schema/dto';
-import { SYSTEM_ROLES } from '@app/schema/enums';
 import { ROLE_DISPLAY_META } from '@app/schema/utils';
+import { getRolePolicy } from '../utils/rbac.helpers';
 import { RoleBadge } from '@display/Badge';
 import { EditIcon } from '@icons/EditIcon';
 import { TrashIcon } from '@icons/TrashIcon';
@@ -57,20 +57,20 @@ export interface RoleCardProps {
 
 export const RoleCard: Component<RoleCardProps> = (props) => {
     const auth = useAuth();
-    const isSuperadminRole = () => props.role.name === SYSTEM_ROLES.SUPERADMIN;
-    const isSystem = () => props.role.is_system ?? false;
-    const isCallerSuperadmin = () => auth.hasRole(SYSTEM_ROLES.SUPERADMIN);
+    const policy = () => getRolePolicy(props.role, auth);
+    const isSuperadminRole = () => policy().isSuperadmin;
+    const isSystem = () => policy().isSystem;
+    const isCallerSuperadmin = () => policy().isCallerSuperadmin;
     const userCount = () => props.role.userCount ?? 0;
     const permCount = () => props.role.permissionCount ?? 0;
 
     const accentColor = () =>
         ROLE_DISPLAY_META[props.role.name.toLowerCase()]?.accent ?? DEFAULT_ACCENT;
 
-    const canEditRole = () => !isSystem() && auth.canEdit('roles');
-    const canEditPerms = () => auth.hasPermission('permissions.update');
-    const canReadPerms = () => auth.canRead('permissions') || canEditPerms();
-    const canEditSystemRole = () => isSystem() && !isSuperadminRole() && isCallerSuperadmin() && (auth.canEdit('roles') || canEditPerms());
-    const canDeleteRole = () => !isSystem() && Boolean(props.onDelete) && auth.canDelete('roles');
+    const canEditRole = () => policy().canEditRole;
+    const canReadPerms = () => policy().canReadPerms;
+    const canEditSystemRole = () => policy().canEditSystemRole;
+    const canDeleteRole = () => policy().canDeleteRole && Boolean(props.onDelete);
     const showDropdown = () =>
         (!isSystem() && (canEditRole() || canReadPerms() || canDeleteRole())) || canEditSystemRole();
 

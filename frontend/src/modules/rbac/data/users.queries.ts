@@ -96,10 +96,12 @@ export function useUserFacets(
     columnFilters?: () => {
         isActive?: string[];
         roles?: string[];
-    }
+    },
+    enabled?: () => boolean,
 ) {
     return createQuery(() => ({
         ...rbacQueries.facets(search(), columnFilters?.()),
+        enabled: enabled ? enabled() : true,
         retry: 2,
         placeholderData: keepPreviousData,
     }));
@@ -158,9 +160,10 @@ export function useUser(id: () => string | null | undefined) {
     }));
 }
 
-export function useRoles() {
+export function useRoles(enabled?: () => boolean) {
     return createQuery(() => ({
         ...rbacQueries.roles(),
+        enabled: enabled ? enabled() : true,
         placeholderData: keepPreviousData,
     }));
 }
@@ -177,20 +180,7 @@ export function useRole(id: () => number | null | undefined) {
             if (!roleId) return undefined;
 
             const rolesList = queryClient.getQueryData<RoleType[]>(rbacKeys.roles());
-            const found = rolesList?.find(r => r.id === roleId);
-            if (found) {
-                return {
-                    id: found.id,
-                    name: found.name,
-                    description: found.description,
-                    is_system: found.is_system,
-                    priority: found.priority ?? 0,
-                    createdAt: new Date(),
-                    userCount: found.userCount,
-                    permissionCount: found.permissionCount,
-                };
-            }
-            return undefined;
+            return rolesList?.find(r => r.id === roleId);
         },
     }));
 }
