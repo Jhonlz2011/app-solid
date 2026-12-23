@@ -136,7 +136,7 @@ export const useTextFieldContext = () => {
 // ============================================================================
 const inputBaseStyles = `
     w-full bg-card-alt border border-border text-text text-sm
-    rounded-xl px-4 py-2 outline-none transition-colors
+    rounded-xl px-4 py-2 outline-none
     hover:border-border-strong hover:bg-card
     focus:border-primary/65 focus:ring-2 focus:ring-primary/25
     disabled:cursor-not-allowed disabled:opacity-50
