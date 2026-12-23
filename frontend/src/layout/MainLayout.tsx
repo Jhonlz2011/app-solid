@@ -1,4 +1,4 @@
-import { Component, Show, For, createEffect } from 'solid-js';
+import { Component, Show, For, createEffect, onCleanup } from 'solid-js';
 import { Outlet } from '@tanstack/solid-router';
 import { Sidebar } from '@layout/components/sidebar/Sidebar';
 import MobileHeader from './components/MobileHeader';
@@ -88,6 +88,11 @@ const MainLayout: Component = () => {
             console.log('🔌 MainLayout: Modo offline detectado. Cerrando SSE...');
             disconnectSSE();
         }
+    });
+
+    // Asegurar cierre limpio de SSE al desmontar MainLayout (ej. logout hacia /login)
+    onCleanup(() => {
+        disconnectSSE();
     });
 
     // Notificaciones reactivas cuando la conexión cambia de estado

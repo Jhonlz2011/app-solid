@@ -126,26 +126,20 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
     }));
 
     const [checkedEmail, setCheckedEmail] = createSignal('');
-    let emailDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 
     createEffect(on(emailValue, (val) => {
-        if (emailDebounceTimer) clearTimeout(emailDebounceTimer);
         const normalized = val?.trim().toLowerCase() ?? '';
         if (!normalized) {
             setCheckedEmail('');
             return;
         }
-        emailDebounceTimer = setTimeout(() => {
+        const timer = setTimeout(() => {
             setCheckedEmail(normalized);
         }, 350);
+        onCleanup(() => clearTimeout(timer));
     }));
 
-    onCleanup(() => {
-        if (emailDebounceTimer) clearTimeout(emailDebounceTimer);
-    });
-
     const flushEmailCheck = () => {
-        if (emailDebounceTimer) clearTimeout(emailDebounceTimer);
         setCheckedEmail(emailValue()?.trim().toLowerCase() ?? '');
     };
 

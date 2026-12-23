@@ -16,8 +16,15 @@ import { rbac } from '../src/plugins/rbac';
 import { errorHandlerPlugin } from '../src/plugins/error-handler';
 import { auth } from '../src/config/better-auth';
 import { cacheService } from '../src/core/cache';
-import { getRoleById, getAllPermissions } from '../src/modules/rbac/rbac.roles.service';
+import { getRoleById, getAllPermissions, getRolePermissions } from '../src/modules/rbac/rbac.roles.service';
 import * as entitlementsService from '../src/modules/saas/entitlements.service';
+import {
+    clients,
+    roomIndex,
+    addToRoomIndex,
+    cleanupClient,
+    type SseClient,
+} from '../src/core/sse/events';
 
 describe('Shared Branding CSS & Asset URL Utilities (@app/schema/utils)', () => {
     test('isSafeAssetUrl accepts HTTPS and root-relative paths while rejecting XSS / breakouts', () => {
@@ -137,6 +144,69 @@ describe('RBAC optimization, multi-permission macro & OAuth trustedProviders', (
         } finally {
             entSpy.mockRestore();
             cacheSpy.mockRestore();
+        }
+    });
+
+    test('getRolePermissions caches compact { slug } array under rbac:role_perms:{companyId}:{roleId}', async () => {
+        const fakePerms = [{ slug: 'users.read' }, { slug: 'roles.read' }];
+        const cacheSpy = spyOn(cacheService, 'getOrSet').mockImplementationOnce(async (key: string) => {
+            expect(key).toBe('rbac:role_perms:7:28');
+            return fakePerms as any;
+        });
+
+        try {
+            const res = await getRolePermissions(28, 7);
+            expect(res).toEqual(fakePerms);
+        } finally {
+            cacheSpy.mockRestore();
+        }
+    });
+
+    test('SSE cleanupClient prevents ghost cross-tenant rooms and reconnect cancel race conditions', () => {
+        const clientId = 'test-sse-reconnect-client';
+        const oldInterval = setInterval(() => {}, 60_000);
+        const newInterval = setInterval(() => {}, 60_000);
+
+        const oldClient: SseClient = {
+            controller: { enqueue: () => {}, close: () => {} } as any,
+            rooms: new Set(['user:u1', 'company:1']),
+            userId: 'u1',
+            companyId: 1,
+            pingInterval: oldInterval,
+        };
+        const newClient: SseClient = {
+            controller: { enqueue: () => {}, close: () => {} } as any,
+            rooms: new Set(['user:u1', 'company:2']),
+            userId: 'u1',
+            companyId: 2,
+            pingInterval: newInterval,
+        };
+
+        try {
+            clients.set(clientId, oldClient);
+            for (const r of oldClient.rooms) addToRoomIndex(clientId, r);
+
+            // Reconnect on company:2 — tear down oldClient first
+            expect(cleanupClient(clientId, oldClient)).toBe(true);
+            expect(roomIndex.get('company:1')?.has(clientId) ?? false).toBe(false);
+
+            clients.set(clientId, newClient);
+            for (const r of newClient.rooms) addToRoomIndex(clientId, r);
+
+            // Stale stream cancel() fires asynchronously with oldClient reference: MUST NOT remove newClient
+            expect(cleanupClient(clientId, oldClient)).toBe(false);
+            expect(clients.get(clientId)).toBe(newClient);
+            expect(roomIndex.get('company:2')?.has(clientId)).toBe(true);
+
+            // Real disconnect removes newClient and all its rooms cleanly
+            expect(cleanupClient(clientId, newClient)).toBe(true);
+            expect(clients.has(clientId)).toBe(false);
+            expect(roomIndex.has('company:2')).toBe(false);
+            expect(roomIndex.get('user:u1')?.has(clientId) ?? false).toBe(false);
+        } finally {
+            clearInterval(oldInterval);
+            clearInterval(newInterval);
+            cleanupClient(clientId);
         }
     });
 });

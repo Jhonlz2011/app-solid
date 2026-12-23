@@ -139,10 +139,31 @@ export class ApiError extends Error {
 }
 
 /**
- * Parse Eden error and throw as ApiError (extends Error).
- * Use in mutation hooks: `if (error) throw throwApiError(error)`
+ * Detects an aborted fetch request (native DOMException or Eden Treaty 503-wrapped error).
+ * TanStack Query requires AbortError to be rethrown as DOMException('AbortError') so
+ * cancelled prefetches/transitions are silently ignored instead of poisoning query state.
  */
-export function throwApiError(edenError: unknown): never {
+export function isAbortError(error: unknown): boolean {
+    if (!error) return false;
+    if (error instanceof DOMException && error.name === 'AbortError') return true;
+    if (error instanceof Error && error.name === 'AbortError') return true;
+    if (typeof error === 'object' && 'value' in error) {
+        const inner = (error as { value?: unknown }).value;
+        if (inner instanceof DOMException && inner.name === 'AbortError') return true;
+        if (inner instanceof Error && inner.name === 'AbortError') return true;
+    }
+    return false;
+}
+
+/**
+ * Parse Eden error and throw as ApiError (extends Error).
+ * If the request was cancelled via AbortSignal (or Eden wrapped an AbortError as 503),
+ * rethrows a native DOMException('AbortError') so TanStack Query treats it as cancellation.
+ */
+export function throwApiError(edenError: unknown, signal?: AbortSignal): never {
+    if (signal?.aborted || isAbortError(edenError)) {
+        throw new DOMException('The operation was aborted.', 'AbortError');
+    }
     throw new ApiError(parseApiError(edenError));
 }
 

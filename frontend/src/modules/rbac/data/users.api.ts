@@ -10,13 +10,13 @@ export const usersApi = {
     // ─── Roles ───────────────────────────────────────────────────
     listRoles: async (signal?: AbortSignal) => {
         const { data, error } = await api.rbac.roles.get({ fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
     getRole: async (id: number, signal?: AbortSignal) => {
         const { data, error } = await api.rbac.roles({ id }).get({ fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -41,13 +41,13 @@ export const usersApi = {
     // ─── Permissions ─────────────────────────────────────────────
     listPermissions: async (signal?: AbortSignal) => {
         const { data, error } = await api.rbac.permissions.get({ fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
     getRolePermissions: async (roleId: number, signal?: AbortSignal) => {
         const { data, error } = await api.rbac.roles({ id: roleId }).permissions.get({ fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -71,7 +71,7 @@ export const usersApi = {
             },
             fetch: { signal },
         });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -88,13 +88,13 @@ export const usersApi = {
             },
             fetch: { signal },
         });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data as unknown as FacetData;
     },
 
     getUser: async (id: string, signal?: AbortSignal) => {
         const { data, error } = await api.rbac.users({ id }).get({ fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -103,7 +103,7 @@ export const usersApi = {
             query: { email },
             fetch: { signal },
         });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -166,7 +166,7 @@ export const usersApi = {
     // ─── Role Users ──────────────────────────────────────────────
     getRoleUsers: async (roleId: number, signal?: AbortSignal) => {
         const { data, error } = await api.rbac.roles({ id: roleId }).users.get({ fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -192,7 +192,7 @@ export const usersApi = {
     getUserSessions: async (userId: string, signal?: AbortSignal) => {
         const userPath = api.rbac.users({ id: userId });
         const { data, error } = await userPath.sessions.get({ fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -223,7 +223,7 @@ export const usersApi = {
     getUserAuditLog: async (userId: string, page = 1, limit = 20, signal?: AbortSignal) => {
         const userPath = api.rbac.users({ id: userId });
         const { data, error } = await userPath['audit-log'].get({ query: { page, limit }, fetch: { signal } });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 };

@@ -19,6 +19,23 @@ import { resolveAllowedModulesFromFeatures } from '@app/schema/backend';
 
 const GLOBAL_PERMISSIONS_CACHE_KEY = 'rbac:permissions:global:v1';
 
+function rolePermissionsCacheKey(companyId: number, roleId: number): string {
+    return `rbac:role_perms:${companyId}:${roleId}`;
+}
+
+/**
+ * Global master permissions catalog cached in Redis (1h) via adminDb.
+ * Reused across getAllPermissions and role permission validation (0 tenant-tx reads on global table).
+ */
+async function getGlobalPermissionsCatalog() {
+    return cacheService.getOrSet(GLOBAL_PERMISSIONS_CACHE_KEY, async () => {
+        return adminDb
+            .select()
+            .from(authPermissions)
+            .orderBy(authPermissions.slug);
+    }, 3600);
+}
+
 /**
  * Log an audit entry — fire-and-forget via adminDb with explicit companyId
  * (never relies on AsyncLocalStorage propagation across Elysia derive hooks).
@@ -105,11 +122,12 @@ async function validateAndReplaceRolePermissionsInTx(
     }
 
     if (uniqueSlugs.length > 0) {
-        // 1. Ensure every requested permission exists in the global catalog
-        const catalogPerms = await tx
-            .select({ slug: authPermissions.slug, module: authPermissions.module })
-            .from(authPermissions)
-            .where(inArray(authPermissions.slug, uniqueSlugs));
+        // 1. Ensure every requested permission exists in the global cached catalog
+        const catalog = await getGlobalPermissionsCatalog();
+        const catalogBySlug = new Map(catalog.map((p) => [p.slug, p]));
+        const catalogPerms = uniqueSlugs
+            .map((slug) => catalogBySlug.get(slug))
+            .filter((p): p is NonNullable<typeof p> => Boolean(p));
 
         if (catalogPerms.length !== uniqueSlugs.length) {
             throw new DomainError('Uno o más permisos especificados no son válidos', 400, { code: 'VALIDATION_ERROR' });
@@ -200,9 +218,9 @@ export async function getAllRoles(companyId: number) {
                     name: authRoles.name,
                     description: authRoles.description,
                     is_system: authRoles.is_system,
-                    priority: sql<number>`COALESCE(${authRoles.priority}, 0)::int`,
-                    userCount: sql<number>`COALESCE(${userCountSq.userCount}, 0)::int`,
-                    permissionCount: sql<number>`COALESCE(${permCountSq.permissionCount}, 0)::int`,
+                    priority: sql<number>`COALESCE(${authRoles.priority}, 0)::int`.as('priority'),
+                    userCount: sql<number>`COALESCE(${userCountSq.userCount}, 0)::int`.as('user_count'),
+                    permissionCount: sql<number>`COALESCE(${permCountSq.permissionCount}, 0)::int`.as('perm_count'),
                 })
                 .from(authRoles)
                 .leftJoin(userCountSq, eq(authRoles.id, userCountSq.roleId))
@@ -228,6 +246,7 @@ async function notifyRoleMutation(params: {
     const { companyId, roleId, event, affectedUserIds, invalidateFacets = false } = params;
     const tasks: Array<Promise<unknown>> = [
         invalidateRolesListCache(companyId),
+        cacheService.del(rolePermissionsCacheKey(companyId, roleId)),
         invalidateUsersRbacCache(affectedUserIds, companyId),
     ];
     if (invalidateFacets) {
@@ -503,12 +522,7 @@ export async function deleteRole(id: number, currentUserId: string | number, com
 export async function getAllPermissions(companyId: number) {
     const [ent, permissions] = await Promise.all([
         getTenantEntitlements(companyId),
-        cacheService.getOrSet(GLOBAL_PERMISSIONS_CACHE_KEY, async () => {
-            return adminDb
-                .select()
-                .from(authPermissions)
-                .orderBy(authPermissions.slug);
-        }, 3600),
+        getGlobalPermissionsCatalog(),
     ]);
 
     if (!hasUsableSubscription(ent)) {
@@ -530,22 +544,22 @@ export async function getAllPermissions(companyId: number) {
 }
 
 /**
- * Get permissions for a specific role
+ * Get permission slugs for a specific role (Redis-cached 5m, 0 JOIN against global auth_permissions).
  */
 export async function getRolePermissions(roleId: number, companyId: number) {
-    return withTenantContext({ companyId }, async (tx) => {
-        return tx
-            .select({
-                slug: authRolePermissions.permission_slug,
-                description: authPermissions.description,
-            })
-            .from(authRolePermissions)
-            .leftJoin(authPermissions, eq(authRolePermissions.permission_slug, authPermissions.slug))
-            .where(and(
-                eq(authRolePermissions.role_id, roleId),
-                eq(authRolePermissions.company_id, companyId),
-            ));
-    });
+    return cacheService.getOrSet(rolePermissionsCacheKey(companyId, roleId), async () => {
+        return withTenantContext({ companyId }, async (tx) => {
+            return tx
+                .select({
+                    slug: authRolePermissions.permission_slug,
+                })
+                .from(authRolePermissions)
+                .where(and(
+                    eq(authRolePermissions.role_id, roleId),
+                    eq(authRolePermissions.company_id, companyId),
+                ));
+        });
+    }, 300);
 }
 
 /**

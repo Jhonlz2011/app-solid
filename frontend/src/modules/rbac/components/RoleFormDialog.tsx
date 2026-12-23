@@ -200,6 +200,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
 
     const subtitle = () => {
         if (isEdit() && roleData()) return roleData()!.description ?? undefined;
+        if (isPermissionsOnly()) return 'Consulta y gestiona los permisos asignados a este rol.';
         return 'Define el nombre, propósito y permisos exactos de acceso.';
     };
 
@@ -209,12 +210,21 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         return 'Guardar Cambios';
     };
 
-    const loadError = () => {
-        if (isEdit() && roleQuery.isError) return roleQuery.error;
-        if (isEdit() && rolePermsQuery.isError) return rolePermsQuery.error;
-        if (allPermsQuery.isError) return allPermsQuery.error;
+    const loadErrorInfo = () => {
+        if (isEdit() && roleQuery.isError) return { source: 'role', error: roleQuery.error };
+        if (isEdit() && rolePermsQuery.isError) return { source: 'rolePermissions', error: rolePermsQuery.error };
+        if (allPermsQuery.isError) return { source: 'permissions', error: allPermsQuery.error };
         return null;
     };
+
+    const loadError = () => loadErrorInfo()?.error ?? null;
+
+    createEffect(() => {
+        const info = loadErrorInfo();
+        if (info) {
+            console.error(`[RoleFormDialog] Query "${info.source}" failed (roleId=${resolvedRoleId()}):`, info.error);
+        }
+    });
 
     const handleRetryLoad = () => {
         if (isEdit()) {

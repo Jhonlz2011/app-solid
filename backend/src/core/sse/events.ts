@@ -40,6 +40,27 @@ export function removeClientFromAllRooms(clientId: string, rooms: Set<string>): 
     }
 }
 
+/**
+ * Identity-safe SSE client cleanup: clears heartbeat interval, removes clientId from all rooms,
+ * and deletes the client entry ONLY if it still matches `expectedClient` (prevents reconnect races
+ * where an old stream's `cancel()` destroys a freshly reconnected client with the same ID).
+ */
+export function cleanupClient(clientId: string, expectedClient?: SseClient): boolean {
+    const current = clients.get(clientId);
+    if (!current) {
+        if (expectedClient) clearInterval(expectedClient.pingInterval);
+        return false;
+    }
+    if (expectedClient && current !== expectedClient) {
+        clearInterval(expectedClient.pingInterval);
+        return false;
+    }
+    clearInterval(current.pingInterval);
+    removeClientFromAllRooms(clientId, current.rooms);
+    clients.delete(clientId);
+    return true;
+}
+
 // --- INSTANCE ID (for local broadcast dedup across Redis nodes) ---
 const INSTANCE_ID = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -171,10 +192,8 @@ export function broadcastLocal(event: string, data: unknown, room: string = '*')
         if (!client) continue;
         try {
             client.controller.enqueue(sseMessage);
-        } catch (e) {
-            clearInterval(client.pingInterval);
-            removeClientFromAllRooms(clientId, client.rooms);
-            clients.delete(clientId);
+        } catch {
+            cleanupClient(clientId, client);
         }
     }
 }

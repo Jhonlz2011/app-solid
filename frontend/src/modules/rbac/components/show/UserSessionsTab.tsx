@@ -1,7 +1,7 @@
-import { Component, For, Show, createSignal, onMount, onCleanup } from 'solid-js';
+import { Component, For, Show, createSignal } from 'solid-js';
 import { toast } from 'solid-sonner';
-import { useQueryClient } from '@tanstack/solid-query';
 import { RealtimeEvents } from '@app/schema/realtime-events';
+import { useRealtimeInvalidation } from '@shared/hooks/useDataTableSSE';
 import { rbacKeys } from '../../data/users.keys';
 import { SessionItem } from '@/shared/ui/overlay/SessionItem';
 import { DeviceIcon } from '@icons/DeviceIcon';
@@ -12,7 +12,6 @@ import { useUserSessions } from '../../data/users.queries';
 import { useRevokeUserSession } from '../../data/users.mutations';
 
 const UserSessionsTab: Component<{ userId: string }> = (props) => {
-    const queryClient = useQueryClient();
     const sessionsQuery = useUserSessions(() => props.userId);
     const revokeMutation = useRevokeUserSession();
     const [revoking, setRevoking] = createSignal<string | null>(null);
@@ -21,22 +20,11 @@ const UserSessionsTab: Component<{ userId: string }> = (props) => {
     const sessions = () => sessionsQuery.data ?? [];
     const isLoading = () => sessionsQuery.isLoading;
 
-    // ── SSE: Real-time session updates ──
-    onMount(() => {
-        const handleSessionChange = () => {
-            queryClient.invalidateQueries({
-                queryKey: rbacKeys.userSessions(props.userId),
-            });
-        };
-
-        window.addEventListener(RealtimeEvents.USER.SESSION_REVOKED, handleSessionChange);
-        window.addEventListener(RealtimeEvents.USER.SESSION_CREATED, handleSessionChange);
-
-        onCleanup(() => {
-            window.removeEventListener(RealtimeEvents.USER.SESSION_REVOKED, handleSessionChange);
-            window.removeEventListener(RealtimeEvents.USER.SESSION_CREATED, handleSessionChange);
-        });
-    });
+    // ── SSE: Real-time session updates (shared leak-safe hook) ──
+    useRealtimeInvalidation(rbacKeys.userSessions(props.userId), [
+        RealtimeEvents.USER.SESSION_REVOKED,
+        RealtimeEvents.USER.SESSION_CREATED,
+    ]);
 
     const handleRevoke = async (sessionId: string) => {
         setRevoking(sessionId);

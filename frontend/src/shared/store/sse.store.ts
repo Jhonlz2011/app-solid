@@ -10,29 +10,47 @@ const SSE_URL = getSseUrl();
 const [eventSource, setEventSource] = createSignal<EventSource | null>(null);
 const [isConnected, setIsConnected] = createSignal(false);
 
-// --- HEARTBEAT WATCHDOG ---
+// --- TIMERS (all tracked centrally so disconnect() never leaves zombie reconnects) ---
 const HEARTBEAT_TIMEOUT_MS = 45000; // 45s (servidor emite cada 25s)
 let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let offlineCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+const clearAllTimers = () => {
+    if (watchdogTimer) {
+        clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+    }
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+    if (offlineCloseTimer) {
+        clearTimeout(offlineCloseTimer);
+        offlineCloseTimer = null;
+    }
+};
 
 const resetWatchdog = () => {
     if (watchdogTimer) clearTimeout(watchdogTimer);
     watchdogTimer = setTimeout(() => {
         console.warn('⏱️ SSE Watchdog: Sin respuesta del servidor en 45s. Forzando reconexión...');
         disconnect();
-        setTimeout(() => connect(), 1500);
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+        }, 1500);
     }, HEARTBEAT_TIMEOUT_MS);
-};
-
-const clearWatchdog = () => {
-    if (watchdogTimer) {
-        clearTimeout(watchdogTimer);
-        watchdogTimer = null;
-    }
 };
 
 // --- PUBLIC API ---
 
 export const connect = (_legacyToken?: string | null) => {
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
     const es = eventSource();
     if (es && (es.readyState === EventSource.OPEN || es.readyState === EventSource.CONNECTING)) return;
 
@@ -44,15 +62,19 @@ export const connect = (_legacyToken?: string | null) => {
             const currentSlug = resolveSlugFromHost(window.location.hostname);
             if (currentSlug) url.searchParams.set('slug', currentSlug);
         }
-        
+
         const newEs = new EventSource(url.toString(), { withCredentials: true });
         setEventSource(newEs);
 
         newEs.onopen = () => {
             console.log('✅ SSE Connected');
+            if (offlineCloseTimer) {
+                clearTimeout(offlineCloseTimer);
+                offlineCloseTimer = null;
+            }
             setIsConnected(true);
             resetWatchdog();
-            
+
             // Broadcast connection recovery
             window.dispatchEvent(new CustomEvent('sse:connected'));
         };
@@ -64,13 +86,14 @@ export const connect = (_legacyToken?: string | null) => {
 
         // El evento de "conexión" del backend ("event: connected")
         newEs.addEventListener('connected', () => {
-             resetWatchdog();
+            resetWatchdog();
         });
-        
+
         // Escuchar SOLO los eventos válidos (ignorar diccionario ROOMS)
         const activeCategories = [
             RealtimeEvents.ENTITY,
             RealtimeEvents.USER,
+            RealtimeEvents.ROLE,
             RealtimeEvents.COMPANY,
             RealtimeEvents.VEHICLE,
             RealtimeEvents.WAREHOUSE,
@@ -90,22 +113,27 @@ export const connect = (_legacyToken?: string | null) => {
             }
         }
 
-        // P1-7: Use a 2s delay before closing SSE on error to tolerate transient
-        // network hiccups. Avoids premature close when navigator.onLine is stale.
-        let offlineCloseTimer: ReturnType<typeof setTimeout> | null = null;
+        // Use a 2s delay before closing SSE on error to tolerate transient network hiccups
         newEs.onerror = () => {
-            clearWatchdog();
+            if (watchdogTimer) {
+                clearTimeout(watchdogTimer);
+                watchdogTimer = null;
+            }
             setIsConnected(false);
-            // Clear any pending close timer if we get a rapid error→recovery cycle
-            if (offlineCloseTimer) clearTimeout(offlineCloseTimer);
+            if (offlineCloseTimer) {
+                clearTimeout(offlineCloseTimer);
+                offlineCloseTimer = null;
+            }
 
             if (typeof navigator !== 'undefined' && !navigator.onLine) {
-                // Delay close by 2s — MainLayout will reconnect via isOnline() signal
                 offlineCloseTimer = setTimeout(() => {
+                    offlineCloseTimer = null;
                     if (!navigator.onLine) {
                         console.log('🔌 SSE: Offline confirmado tras 2s. Cerrando conexión SSE.');
-                        newEs.close();
-                        setEventSource(null);
+                        if (eventSource() === newEs) {
+                            newEs.close();
+                            setEventSource(null);
+                        }
                     } else {
                         console.log('⚠️ SSE: Red recuperada durante grace period. Manteniendo conexión.');
                     }
@@ -114,15 +142,14 @@ export const connect = (_legacyToken?: string | null) => {
                 console.log('⚠️ SSE: Error temporal. Navegador reintentará reconectar.');
             }
         };
-
     } catch (error) {
-        clearWatchdog();
+        clearAllTimers();
         console.error('Failed to create SSE connection:', error);
     }
 };
 
 export const disconnect = () => {
-    clearWatchdog();
+    clearAllTimers();
     eventSource()?.close();
     setEventSource(null);
     setIsConnected(false);
@@ -138,6 +165,6 @@ export const useSSE = () => {
         eventSource,
         isConnected,
         connect,
-        disconnect
+        disconnect,
     };
 };

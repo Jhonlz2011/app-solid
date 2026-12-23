@@ -1,4 +1,4 @@
-import { Component, Show, createSignal } from 'solid-js';
+import { Component, Show, createSignal, onCleanup } from 'solid-js';
 import { Outlet, useSearch } from '@tanstack/solid-router';
 import { toast } from 'solid-sonner';
 import { useSheetNavigation } from '@shared/hooks/useSheetNavigation';
@@ -67,12 +67,18 @@ const UserNewSheet: Component<UserNewSheetProps> = (props) => {
         navigateAway();
     };
 
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => {
+        if (copyTimer) clearTimeout(copyTimer);
+    });
+
     const handleCopy = async (key: string, text: string, successMsg: string) => {
         const ok = await copyToClipboard(text);
         if (ok) {
             setCopiedKey(key);
             toast.success(successMsg);
-            setTimeout(() => {
+            if (copyTimer) clearTimeout(copyTimer);
+            copyTimer = setTimeout(() => {
                 if (copiedKey() === key) setCopiedKey(null);
             }, 2500);
         } else {

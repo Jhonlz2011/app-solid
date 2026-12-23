@@ -5,7 +5,7 @@ import { getTenantBySlug } from '../spa/spa-renderer.service';
 import {
     clients,
     addToRoomIndex,
-    removeClientFromAllRooms,
+    cleanupClient,
     type SseClient,
 } from './events';
 import { getUserRoom, getCompanyRoom } from '@app/schema/realtime-events';
@@ -68,6 +68,7 @@ export const ssePlugin = new Elysia({ name: 'sse', prefix: '/sse', tags: ['SSE']
             }
         }
 
+        let clientObj: SseClient | undefined;
         const stream = new ReadableStream({
             start(controller) {
                 const rooms = new Set<string>();
@@ -82,16 +83,19 @@ export const ssePlugin = new Elysia({ name: 'sse', prefix: '/sse', tags: ['SSE']
                     try {
                         controller.enqueue(`event: heartbeat\ndata: ${Date.now()}\n\n`);
                     } catch {
-                        clearInterval(pingInterval);
+                        cleanupClient(clientId, clientObj);
+                        try {
+                            controller.close();
+                        } catch { /* ignore closed controller */ }
                     }
                 }, 25000);
 
-                const clientObj: SseClient = { controller, rooms, userId, companyId, pingInterval };
+                clientObj = { controller, rooms, userId, companyId, pingInterval };
 
-                // Close existing if reconnecting with same ID
+                // Cleanly tear down any prior connection sharing this clientId (including old rooms)
                 const existingClient = clients.get(clientId);
                 if (existingClient) {
-                    clearInterval(existingClient.pingInterval);
+                    cleanupClient(clientId, existingClient);
                     try {
                         existingClient.controller.close();
                     } catch { /* ignore closed controller */ }
@@ -109,13 +113,9 @@ export const ssePlugin = new Elysia({ name: 'sse', prefix: '/sse', tags: ['SSE']
                 controller.enqueue(`event: connected\ndata: ${connectPayload}\n\n`);
             },
             cancel() {
-                const client = clients.get(clientId);
-                if (client) {
-                    clearInterval(client.pingInterval);
-                    removeClientFromAllRooms(clientId, client.rooms);
+                if (cleanupClient(clientId, clientObj)) {
+                    console.log(`🔌 SSE Disconnected: ${clientId} (Total: ${clients.size})`);
                 }
-                clients.delete(clientId);
-                console.log(`🔌 SSE Disconnected: ${clientId} (Total: ${clients.size})`);
             },
         });
 

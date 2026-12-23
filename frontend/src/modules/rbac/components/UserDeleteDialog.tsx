@@ -10,7 +10,6 @@ import {
 import type { UserListItemType, UserReferencesType } from '@app/schema/dto';
 
 import DeleteDialog from '@overlay/DeleteDialog';
-import { BanIcon } from '@icons/BanIcon';
 import { isSuperadminUser } from '../utils/rbac.helpers';
 
 export interface UserDeleteDialogProps {
@@ -31,7 +30,7 @@ const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
         () => props.user?.id ?? null,
         checkEnabled
     );
-    
+
     const deactivateMutation = useDeactivateUser();
     const hardDeleteMutation = useHardDeleteUser();
 
@@ -43,11 +42,7 @@ const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
 
     const handleConfirm = (confirmedMode: 'soft' | 'hard') => {
         if (!props.user) return;
-        if (props.user.id === auth.user()?.id) {
-            props.onClose();
-            return;
-        }
-        if (isSuperadminUser(props.user)) {
+        if (props.user.id === auth.user()?.id || isSuperadminUser(props.user)) {
             props.onClose();
             return;
         }
@@ -56,16 +51,16 @@ const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
         if (confirmedMode === 'hard') {
             hardDeleteMutation.mutate(id, {
                 onSuccess: () => {
-                    toast.success(willPurgeStub ? 'Invitación cancelada correctamente' : 'Usuario desvinculado de la empresa');
+                    toast.success(willPurgeStub ? 'Invitación cancelada' : 'Usuario eliminado');
                     props.onSuccess?.('hard');
                     props.onClose();
                 },
-                onError: (err: any) => toast.error(err?.message || 'Error al desvincular usuario'),
+                onError: (err: any) => toast.error(err?.message || 'Error al eliminar usuario'),
             });
         } else {
             deactivateMutation.mutate(id, {
                 onSuccess: () => {
-                    toast.success('Acceso del usuario desactivado');
+                    toast.success('Usuario desactivado');
                     props.onSuccess?.('soft');
                     props.onClose();
                 },
@@ -87,9 +82,9 @@ const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
     const hardDeleteDescription = () => {
         const data = refsQuery.data as UserReferencesType | undefined;
         if (data?.willPurgeStubAccount) {
-            return 'Cancelará la invitación pendiente (nunca activada) y eliminará sus roles y registro temporal.';
+            return 'Cancelará la invitación pendiente de forma definitiva.';
         }
-        return 'Desvinculará al usuario de esta empresa, eliminando sus roles y sesiones aquí. Su historial operativo/fiscal y su cuenta global Zelys permanecerán intactos, y podrás volver a invitarlo más adelante.';
+        return 'Quita al usuario y sus roles de esta empresa sin afectar su cuenta global.';
     };
 
     return (
@@ -98,24 +93,22 @@ const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
             onClose={props.onClose}
             onConfirm={handleConfirm}
             onModeChange={setMode}
-            title="Gestionar acceso del usuario"
+            title="Eliminar usuario"
             description={props.user?.username}
-            icon={<BanIcon class="size-4 sm:size-5 text-danger" />}
-            softDeleteIcon={<BanIcon class="size-4 text-danger" />}
             allowHardDelete={canDestroy()}
             isLoading={isLoading()}
-            softDeleteTitle="Desactivar acceso"
-            softDeleteDesc="El usuario quedará suspendido en esta empresa y podrá restaurarse en 1 clic conservando sus roles."
-            hardDeleteTitle="Desvincular de esta empresa"
+            softDeleteTitle="Desactivar"
+            softDeleteDesc="Quedará inactivo y podrá restaurarse conservando sus roles."
+            hardDeleteTitle="Eliminar"
             hardDeleteDesc={hardDeleteDescription()}
             softLoadingText="Desactivando..."
-            hardLoadingText="Desvinculando..."
+            hardLoadingText="Eliminando..."
             isCheckingDependencies={refsQuery.isFetching}
             hasDependencies={isHardDeleteBlocked()}
             dependencyWarnings={referenceLines()}
-            preventHardDeleteText="No se puede desvincular este usuario"
+            preventHardDeleteText="No se puede eliminar permanentemente"
             preventHardDeleteReason="Restricciones que lo impiden:"
-            preventHardDeleteSuggestion={<>Usa <strong class="text-muted font-semibold">Desactivar acceso</strong> para inhabilitar al usuario en esta empresa conservando el historial.</>}
+            preventHardDeleteSuggestion={<>Usa <strong class="text-muted font-semibold">Desactivar</strong> para suspender al usuario conservando sus roles.</>}
         />
     );
 };
