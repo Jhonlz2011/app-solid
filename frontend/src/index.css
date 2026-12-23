@@ -33,6 +33,14 @@
   --color-danger: var(--danger);
   --color-destructive: var(--destructive);
 
+  /* Extended badge tones (pure sRGB) */
+  --color-badge-purple: var(--badge-purple);
+  --color-badge-pink: var(--badge-pink);
+  --color-badge-orange: var(--badge-orange);
+  --color-badge-teal: var(--badge-teal);
+  --color-badge-cyan: var(--badge-cyan);
+  --color-badge-indigo: var(--badge-indigo);
+
   /* Bordes y extrusión 3D exclusivos para botones */
   --color-primary-edge: var(--primary-edge);
   --color-secondary-edge: var(--secondary-edge);
@@ -106,6 +114,14 @@
   --warning: light-dark(#ca8a04, #cca712);
   --danger: light-dark(#dc2626, #da5252);
   --destructive: light-dark(#9f1239, #9b0022);
+
+  /* Extended badge tones — pure sRGB hex to prevent Chromium oklab/oklch border color inversion */
+  --badge-purple: light-dark(#9333ea, #c084fc);
+  --badge-pink: light-dark(#db2777, #f472b6);
+  --badge-orange: light-dark(#ea580c, #fb923c);
+  --badge-teal: light-dark(#0d9488, #2dd4bf);
+  --badge-cyan: light-dark(#0891b2, #22d3ee);
+  --badge-indigo: light-dark(#4f46e5, #818cf8);
 
   --shadow-card: light-dark(0 12px 40px rgba(15, 23, 42, 0.08), 0 18px 40px rgba(2, 6, 23, 0.55));
   --shadow-card-soft: light-dark(0 8px 24px rgba(15, 23, 42, 0.05), 0 12px 30px rgba(2, 6, 23, 0.35));
@@ -214,4 +230,38 @@ html, body, #root {
 }
 [role="tabpanel"][data-selected] {
   display: block !important;
+}
+
+/* Pure sRGB badge tones & role accent bars (zero oklch/oklab on rounded borders) */
+@layer components {
+  .badge-tone {
+    color: var(--_badge);
+    background-color: color-mix(in srgb, var(--_badge) 14%, transparent);
+    border-color: color-mix(in srgb, var(--_badge) 30%, transparent);
+  }
+  .badge-counter-tone {
+    color: var(--_badge);
+    background-color: color-mix(in srgb, var(--_badge) 14%, transparent);
+  }
+  .role-accent-bar {
+    background-image: linear-gradient(
+      to right,
+      color-mix(in srgb, var(--_badge) 70%, transparent),
+      color-mix(in srgb, var(--_badge) 30%, transparent),
+      transparent
+    );
+  }
+  .badge-tone-success     { --_badge: var(--success); }
+  .badge-tone-warning     { --_badge: var(--warning); }
+  .badge-tone-danger      { --_badge: var(--danger); }
+  .badge-tone-destructive { --_badge: var(--destructive); }
+  .badge-tone-info        { --_badge: var(--info); }
+  .badge-tone-primary     { --_badge: var(--primary); }
+  .badge-tone-secondary   { --_badge: var(--secondary); }
+  .badge-tone-purple      { --_badge: var(--badge-purple); }
+  .badge-tone-pink        { --_badge: var(--badge-pink); }
+  .badge-tone-orange      { --_badge: var(--badge-orange); }
+  .badge-tone-teal        { --_badge: var(--badge-teal); }
+  .badge-tone-cyan        { --_badge: var(--badge-cyan); }
+  .badge-tone-indigo      { --_badge: var(--badge-indigo); }
 }

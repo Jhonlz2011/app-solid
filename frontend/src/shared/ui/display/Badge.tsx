@@ -28,19 +28,19 @@ export interface BadgeProps extends JSX.HTMLAttributes<HTMLSpanElement> {
 }
 
 const variantStyles: Record<BadgeVariant, string> = {
-    success: 'bg-success/15 text-success border-success/30',
-    warning: 'bg-warning/15 text-warning border-warning/30',
-    danger: 'bg-danger/15 text-danger border-danger/30',
-    destructive: 'bg-destructive/15 text-destructive border-destructive/30',
-    info: 'bg-info/15 text-info border-info/30',
-    primary: 'bg-primary/15 text-primary border-primary/30',
-    secondary: 'bg-secondary/15 text-secondary border-secondary/30',
-    purple: 'bg-purple-500/15 text-purple-600 border-purple-500/30',
-    pink: 'bg-pink-500/15 text-pink-600 border-pink-500/30',
-    orange: 'bg-orange-500/15 text-orange-600 border-orange-500/30',
-    teal: 'bg-teal-500/15 text-teal-600 border-teal-500/30',
-    cyan: 'bg-cyan-500/15 text-cyan-600 border-cyan-500/30',
-    indigo: 'bg-indigo-500/15 text-indigo-600 border-indigo-500/30',
+    success: 'badge-tone badge-tone-success',
+    warning: 'badge-tone badge-tone-warning',
+    danger: 'badge-tone badge-tone-danger',
+    destructive: 'badge-tone badge-tone-destructive',
+    info: 'badge-tone badge-tone-info',
+    primary: 'badge-tone badge-tone-primary',
+    secondary: 'badge-tone badge-tone-secondary',
+    purple: 'badge-tone badge-tone-purple',
+    pink: 'badge-tone badge-tone-pink',
+    orange: 'badge-tone badge-tone-orange',
+    teal: 'badge-tone badge-tone-teal',
+    cyan: 'badge-tone badge-tone-cyan',
+    indigo: 'badge-tone badge-tone-indigo',
     default: 'bg-surface text-muted border-border',
     none: '',
 };
@@ -84,17 +84,17 @@ interface CounterBadgeProps extends JSX.HTMLAttributes<HTMLSpanElement> {
 }
 
 const counterPresentations: Record<CounterVariant, string> = {
-    primary: "bg-primary/15 text-primary",
-    secondary: "bg-secondary/15 text-secondary",
-    danger: "bg-danger/15 text-danger",
-    success: "bg-success/15 text-success",
-    warning: "bg-warning/15 text-warning",
-    purple: "bg-purple-500/15 text-purple-600",
-    pink: "bg-pink-500/15 text-pink-600",
-    orange: "bg-orange-500/15 text-orange-600",
-    teal: "bg-teal-500/15 text-teal-600",
-    cyan: "bg-cyan-500/15 text-cyan-600",
-    indigo: "bg-indigo-500/15 text-indigo-600",
+    primary: "badge-counter-tone badge-tone-primary",
+    secondary: "badge-counter-tone badge-tone-secondary",
+    danger: "badge-counter-tone badge-tone-danger",
+    success: "badge-counter-tone badge-tone-success",
+    warning: "badge-counter-tone badge-tone-warning",
+    purple: "badge-counter-tone badge-tone-purple",
+    pink: "badge-counter-tone badge-tone-pink",
+    orange: "badge-counter-tone badge-tone-orange",
+    teal: "badge-counter-tone badge-tone-teal",
+    cyan: "badge-counter-tone badge-tone-cyan",
+    indigo: "badge-counter-tone badge-tone-indigo",
     default: "bg-muted/15 text-muted",
     tab: "bg-surface/50 text-muted border border-border/50 group-hover:bg-primary/10 group-hover:text-text/80 group-data-[selected]:bg-primary/15 group-data-[selected]:text-text",
     "tab-pill": "bg-surface/50 text-muted border border-border group-hover:bg-card-alt group-hover:border-border-strong group-hover:text-heading group-data-[selected]:bg-white/60 group-data-[selected]:border-transparent group-data-[selected]:text-primary-strong",
@@ -167,10 +167,10 @@ export const ActionBadge: Component<{ action: string }> = (props) => {
 };
 
 const ENTITY_TYPE_CONFIG: Record<EntityType, { label: string; colors: string }> = {
-    employee: { label: 'Empleado', colors: 'bg-primary/10 text-primary' },
-    client: { label: 'Cliente', colors: 'bg-emerald-500/10 text-emerald-600' },
-    supplier: { label: 'Proveedor', colors: 'bg-amber-500/10 text-amber-600' },
-    carrier: { label: 'Transportista', colors: 'bg-sky-500/10 text-sky-600' },
+    employee: { label: 'Empleado', colors: 'badge-counter-tone badge-tone-primary' },
+    client: { label: 'Cliente', colors: 'badge-counter-tone badge-tone-success' },
+    supplier: { label: 'Proveedor', colors: 'badge-counter-tone badge-tone-warning' },
+    carrier: { label: 'Transportista', colors: 'badge-counter-tone badge-tone-info' },
 };
 
 export const EntityTypeBadge: Component<{ type: EntityType; class?: string }> = (props) => {

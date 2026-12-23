@@ -11,7 +11,9 @@ import {
     saasPlans,
     uom,
 } from '@app/schema/tables';
+import { cacheService } from '../core/cache';
 import { disconnectRedis } from '../core/cache/redis';
+import { GLOBAL_PERMISSIONS_CACHE_KEY } from '../modules/rbac/rbac.roles.service';
 import {
     adminDb,
     closeDatabaseConnections,
@@ -247,6 +249,12 @@ async function seed(): Promise<void> {
             permissions: permissionCount.count,
         };
     });
+
+    try {
+        await cacheService.del(GLOBAL_PERMISSIONS_CACHE_KEY);
+    } catch (error) {
+        console.warn(`⚠️ No se pudo invalidar ${GLOBAL_PERMISSIONS_CACHE_KEY} en Redis: ${describeSafeError(error)}`);
+    }
 
     console.log('✅ Seed de catálogos globales completado');
     console.log(`   Planes/features/add-ons/paquetes: ${summary.plans}/${summary.features}/${summary.addons}/${summary.documentPackages}`);

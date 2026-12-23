@@ -17,7 +17,7 @@ import {
 import { getTenantEntitlements, hasUsableSubscription } from '../saas/entitlements.service';
 import { resolveAllowedModulesFromFeatures } from '@app/schema/backend';
 
-const GLOBAL_PERMISSIONS_CACHE_KEY = 'rbac:permissions:global:v1';
+export const GLOBAL_PERMISSIONS_CACHE_KEY = 'rbac:permissions:global:v1';
 
 function rolePermissionsCacheKey(companyId: number, roleId: number): string {
     return `rbac:role_perms:${companyId}:${roleId}`;

@@ -95,6 +95,13 @@ export const apiApp = new Elysia({ prefix: '/api' })
     }),
   })
   .use(errorHandlerPlugin)
+  // Bun 1.4 native Bun.serve routes expose request.params with non-configurable properties;
+  // clone into a plain object before Elysia schema coercion/defaults run Object.defineProperty.
+  .onTransform({ as: 'global' }, (ctx) => {
+    if (ctx.params) {
+      ctx.params = { ...ctx.params };
+    }
+  })
   .get('/health', () => ({ status: 'ok', ts: Date.now() }))
   // Rate limiting applied via `as: 'scoped'` to all domain sub-routers
   // (/api/auth/* uses Better Auth's own secondaryStorage rate limiter)

@@ -8,6 +8,7 @@ import { TextField, FieldLabel } from '@form/TextField';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@form/Select';
 import { FormSubmissionContext } from '@shared/ui/form/form.types';
 import { handleFormApiErrors } from '@shared/utils/form.utils';
+import { ApiError } from '@shared/utils/api-errors';
 import { PermissionMatrix } from './PermissionMatrix';
 import { RoleBadge } from '@display/Badge';
 import { ErrorState } from '@display/ErrorState';
@@ -219,6 +220,17 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
 
     const loadError = () => loadErrorInfo()?.error ?? null;
 
+    const loadErrorDescription = () => {
+        const info = loadErrorInfo();
+        if (!info) return 'Ocurrió un error al consultar el servidor.';
+        const baseMessage = info.error instanceof Error
+            ? info.error.message
+            : 'Ocurrió un error al consultar el servidor.';
+        const code = info.error instanceof ApiError ? info.error.code : undefined;
+        const meta = code ? `${info.source} · ${code}` : info.source;
+        return `${baseMessage} (${meta})`;
+    };
+
     createEffect(() => {
         const info = loadErrorInfo();
         if (info) {
@@ -386,7 +398,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                     fallback={
                         <ErrorState
                             title="No se pudieron cargar los datos del rol"
-                            description={loadError() instanceof Error ? (loadError() as Error).message : 'Ocurrió un error al consultar el servidor.'}
+                            description={loadErrorDescription()}
                             onRetry={handleRetryLoad}
                             retryLabel="Reintentar"
                             class="py-8"

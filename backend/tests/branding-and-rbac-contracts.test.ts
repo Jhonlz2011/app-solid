@@ -15,9 +15,14 @@ import {
 import { rbac } from '../src/plugins/rbac';
 import { errorHandlerPlugin } from '../src/plugins/error-handler';
 import { auth } from '../src/config/better-auth';
+import * as betterAuthConfig from '../src/config/better-auth';
+import * as authCache from '../src/core/cache/auth-cache';
+import * as redisModule from '../src/core/cache/redis';
 import { cacheService } from '../src/core/cache';
 import { getRoleById, getAllPermissions, getRolePermissions } from '../src/modules/rbac/rbac.roles.service';
+import * as rbacPermService from '../src/modules/rbac/rbac.permission.service';
 import * as entitlementsService from '../src/modules/saas/entitlements.service';
+import { rootApp } from '../src/server';
 import {
     clients,
     roomIndex,
@@ -207,6 +212,96 @@ describe('RBAC optimization, multi-permission macro & OAuth trustedProviders', (
             clearInterval(oldInterval);
             clearInterval(newInterval);
             cleanupClient(clientId);
+        }
+    });
+
+    test('live Bun.serve HTTP server coerces numeric :id params on /api/rbac/roles/:id and /permissions without TypeError 500', async () => {
+        const rateLimitSpy = spyOn(redisModule, 'evalScript').mockResolvedValue([1, 999, 0] as any);
+        const sessionSpy = spyOn(auth.api, 'getSession').mockResolvedValue({
+            user: {
+                id: 'u-live-1',
+                email: 'admin@zelys.app',
+                emailVerified: true,
+                name: 'Admin',
+            },
+            session: {
+                id: 'sess-live-1',
+                activeOrganizationId: 'org-live-1',
+            },
+        } as any);
+        const flagsSpy = spyOn(authCache, 'getCachedUserSecurityFlags').mockResolvedValue({
+            isActive: true,
+            emailVerified: true,
+            mustChangePassword: false,
+            twoFactorEnabled: false,
+        });
+        const orgSpy = spyOn(betterAuthConfig, 'resolveCompanyIdFromOrg').mockResolvedValue(1);
+        const memberSpy = spyOn(authCache, 'getCachedMembership').mockResolvedValue({
+            status: 'ACTIVE',
+            entityId: null,
+        });
+        const rbacCtxSpy = spyOn(rbacPermService, 'getUserAuthContext').mockResolvedValue({
+            roles: ['superadmin'],
+            permissions: ['roles.read', 'permissions.read'],
+            maxPriority: 100,
+        });
+        const entSpy = spyOn(entitlementsService, 'getTenantEntitlements').mockResolvedValue({
+            planId: 'platform_unlimited',
+            status: 'ACTIVE',
+            features: ['modules.invoicing_sri'],
+        } as any);
+        const cacheSpy = spyOn(cacheService, 'getOrSet').mockImplementation(async (key: string) => {
+            if (key === 'rbac:roles:list:1') {
+                return [
+                    { id: 11, name: 'gerente', description: 'Gerente', is_system: false, priority: 50, userCount: 1, permissionCount: 11 },
+                ] as any;
+            }
+            if (key === 'rbac:role_perms:1:11') {
+                return [{ slug: 'roles.read' }, { slug: 'users.read' }] as any;
+            }
+            if (key === 'rbac:permissions:global:v1') {
+                return [
+                    { slug: 'roles.read', module: 'roles', action: 'read', description: 'Ver roles' },
+                    { slug: 'users.read', module: 'users', action: 'read', description: 'Ver usuarios' },
+                ] as any;
+            }
+            return [] as any;
+        });
+
+        rootApp.listen({ port: 0, hostname: '127.0.0.1' });
+        try {
+            const port = rootApp.server?.port;
+            expect(port).toBeDefined();
+            const base = `http://127.0.0.1:${port}`;
+
+            const [roleRes, rolePermsRes, allPermsRes] = await Promise.all([
+                fetch(`${base}/api/rbac/roles/11`),
+                fetch(`${base}/api/rbac/roles/11/permissions`),
+                fetch(`${base}/api/rbac/permissions`),
+            ]);
+
+            expect(roleRes.status).toBe(200);
+            expect(rolePermsRes.status).toBe(200);
+            expect(allPermsRes.status).toBe(200);
+
+            const roleBody = await roleRes.json() as { id: number; name: string };
+            const rolePermsBody = await rolePermsRes.json() as Array<{ slug: string }>;
+            const allPermsBody = await allPermsRes.json() as { all: Array<{ slug: string }> };
+
+            expect(roleBody.id).toBe(11);
+            expect(roleBody.name).toBe('gerente');
+            expect(rolePermsBody).toEqual([{ slug: 'roles.read' }, { slug: 'users.read' }]);
+            expect(allPermsBody.all).toHaveLength(2);
+        } finally {
+            await rootApp.stop(true);
+            rateLimitSpy.mockRestore();
+            sessionSpy.mockRestore();
+            flagsSpy.mockRestore();
+            orgSpy.mockRestore();
+            memberSpy.mockRestore();
+            rbacCtxSpy.mockRestore();
+            entSpy.mockRestore();
+            cacheSpy.mockRestore();
         }
     });
 });

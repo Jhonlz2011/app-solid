@@ -1,7 +1,7 @@
 import { Component, JSX, Show } from 'solid-js';
 import { Link } from '@tanstack/solid-router';
 import type { RoleType } from '@app/schema/dto';
-import { ROLE_DISPLAY_META } from '@app/schema/utils';
+import { ROLE_DISPLAY_META, type RoleBadgeTone } from '@app/schema/utils';
 import { getRolePolicy } from '../utils/rbac.helpers';
 import { RoleBadge } from '@display/Badge';
 import { EditIcon } from '@icons/EditIcon';
@@ -47,7 +47,17 @@ const StatLink = (p: { icon: JSX.Element; count: number; label: string; to?: str
     );
 };
 
-const DEFAULT_ACCENT = 'from-info/70 via-info/30';
+const ROLE_ACCENT_STYLES: Record<RoleBadgeTone, string> = {
+    danger: 'badge-tone-danger',
+    warning: 'badge-tone-warning',
+    primary: 'badge-tone-primary',
+    purple: 'badge-tone-purple',
+    teal: 'badge-tone-teal',
+    cyan: 'badge-tone-cyan',
+    indigo: 'badge-tone-indigo',
+    orange: 'badge-tone-orange',
+    info: 'badge-tone-info',
+};
 
 export interface RoleCardProps {
     role: RoleType;
@@ -64,8 +74,10 @@ export const RoleCard: Component<RoleCardProps> = (props) => {
     const userCount = () => props.role.userCount ?? 0;
     const permCount = () => props.role.permissionCount ?? 0;
 
-    const accentColor = () =>
-        ROLE_DISPLAY_META[props.role.name.toLowerCase()]?.accent ?? DEFAULT_ACCENT;
+    const accentToneClass = () => {
+        const tone = ROLE_DISPLAY_META[props.role.name.toLowerCase()]?.variant ?? 'info';
+        return ROLE_ACCENT_STYLES[tone];
+    };
 
     const canEditRole = () => policy().canEditRole;
     const canReadPerms = () => policy().canReadPerms;
@@ -85,8 +97,8 @@ export const RoleCard: Component<RoleCardProps> = (props) => {
             onMouseEnter={() => props.onPrefetch?.()}
             class="group relative bg-card border border-border/60 rounded-2xl shadow-card-soft overflow-hidden hover:shadow-lg transition-shadow"
         >
-            {/* Accent top bar — matches badge color */}
-            <div class={`h-1 w-full bg-linear-to-r ${accentColor()} to-transparent`} />
+            {/* Accent top bar — pure sRGB gradient matching badge color */}
+            <div class={`h-1 w-full role-accent-bar ${accentToneClass()}`} />
 
             {/* Content */}
             <div class="px-5 pt-4 pb-3 flex flex-col gap-3">
