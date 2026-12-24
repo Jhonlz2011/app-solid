@@ -3,14 +3,18 @@ import type { RoleType } from '@app/schema/dto';
 import { getRoleDisplayLabel } from '@app/schema/utils';
 import Checkbox from '@form/Checkbox';
 import { Badge, RoleBadge } from '@display/Badge';
+import { EmptyState } from '@display/EmptyState';
 import { SkeletonLoader } from '@display/SkeletonLoader';
 import { FieldLabel } from '@form/TextField';
 import { SearchInput } from '@form/SearchInput';
 import Tooltip from '@overlay/Tooltip';
+import { cn } from '@shared/lib/utils';
 import { useAuth } from '@modules/auth/store/auth.store';
 import { isAccountantRole, isSuperadminRole } from '../../utils/rbac.helpers';
 import LinkButton from '@form/LinkButton';
 import { PlusIcon } from '@icons/PlusIcon';
+import { LockIcon } from '@icons/LockIcon';
+import { SearchXIcon } from '@icons/SearchXIcon';
 
 export interface UserRolePickerProps {
     roles: RoleType[];
@@ -121,9 +125,10 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                             when={searchQuery()}
                             fallback={<p class="text-sm text-muted">No hay roles disponibles</p>}
                         >
-                            <div class="text-center py-6 text-muted bg-surface/30 rounded-xl border border-dashed border-border/50 text-xs">
-                                Sin coincidencias para "{searchQuery()}"
-                            </div>
+                            <EmptyState
+                                icon={<SearchXIcon class="size-7 text-muted/40" />}
+                                message={`Sin coincidencias para "${searchQuery()}"`}
+                            />
                         </Show>
                     }
                 >
@@ -133,33 +138,46 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                                 const isChecked = () => props.selectedRoleIds?.includes(role.id) ?? false;
                                 const isSuper = () => isSuperadminRole(role.name);
                                 const isLocked = () => isSuper() && isChecked();
+                                const isInteractive = () => !props.disabled && !isLocked();
                                 const showFreeBadge = () => Boolean(props.freeAccountantAvailable && isAccountantRole(role.name));
+                                const permCount = () => role.permissionCount ?? 0;
+
                                 return (
-                                    <label
-                                        class="flex items-center gap-3 p-2.5 rounded-xl transition-colors border border-transparent group"
-                                        classList={{
-                                            'cursor-pointer hover:bg-surface/50 hover:border-border/40': !isLocked(),
-                                            'cursor-not-allowed bg-surface/30 opacity-80': isLocked(),
-                                        }}
+                                    <button
+                                        type="button"
+                                        role="checkbox"
+                                        aria-checked={isChecked()}
+                                        aria-disabled={!isInteractive()}
+                                        disabled={!isInteractive()}
+                                        onClick={() => isInteractive() && toggleRole(role.id)}
+                                        class={cn(
+                                            'w-full flex items-center gap-3 p-2.5 rounded-xl border text-left transition-colors select-none',
+                                            isLocked()
+                                                ? 'cursor-not-allowed border-border/50 bg-surface/30 opacity-80'
+                                                : isChecked()
+                                                    ? 'cursor-pointer border-primary/35 bg-primary/6 hover:bg-primary/10'
+                                                    : 'cursor-pointer border-border/40 bg-card hover:bg-surface/50 hover:border-border',
+                                        )}
                                     >
                                         <Checkbox
                                             name="roleIds"
                                             value={String(role.id)}
                                             checked={isChecked()}
-                                            onChange={() => !isLocked() && toggleRole(role.id)}
-                                            disabled={props.disabled || isLocked()}
+                                            disabled={!isInteractive()}
+                                            class="pointer-events-none shrink-0"
+                                            tabIndex={-1}
                                         />
                                         <div class="flex-1 min-w-0">
-                                            <div class="flex items-center gap-2 flex-wrap">
+                                            <div class="flex items-center gap-1.5 flex-wrap">
                                                 <RoleBadge name={role.name} />
                                                 <Show when={isLocked()}>
-                                                    <Badge size="sm" variant="primary">Propietario</Badge>
+                                                    <Tooltip content="Rol propietario del sistema (no removible)">
+                                                        <LockIcon class="size-3.5 text-muted shrink-0" />
+                                                    </Tooltip>
                                                 </Show>
                                                 <Show when={showFreeBadge()}>
                                                     <Tooltip content="Licencia de cortesía incluida en tu plan si es su único rol">
-                                                        <span>
-                                                            <Badge size="sm" variant="success">Gratis</Badge>
-                                                        </span>
+                                                        <Badge size="sm" variant="success">Gratis</Badge>
                                                     </Tooltip>
                                                 </Show>
                                             </div>
@@ -167,7 +185,10 @@ export const UserRolePicker: Component<UserRolePickerProps> = (props) => {
                                                 <p class="text-xs text-muted mt-0.5 truncate">{role.description}</p>
                                             </Show>
                                         </div>
-                                    </label>
+                                        <span class="text-[11px] text-muted tabular-nums shrink-0">
+                                            {permCount()} {permCount() === 1 ? 'permiso' : 'permisos'}
+                                        </span>
+                                    </button>
                                 );
                             }}
                         </For>

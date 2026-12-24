@@ -15,27 +15,7 @@ const UsersRolesPage = lazyRouteComponent(() => import('./views/UsersRolesPage')
 
 export interface UsersRouteSearch {
     tab?: 'users' | 'roles';
-    page?: number;
-    limit?: number;
-    search?: string;
-    sortBy?: string;
-    sortOrder?: 'asc' | 'desc';
-    isActive?: string[];
-    roles?: string[];
-    rolesSearch?: string;
     role?: string;
-}
-
-function parseStringArrayParam(value: unknown): string[] | undefined {
-    if (Array.isArray(value)) {
-        const cleaned = value.map(String).map(v => v.trim()).filter(Boolean);
-        return cleaned.length > 0 ? cleaned : undefined;
-    }
-    if (typeof value === 'string' && value.trim()) {
-        const cleaned = value.split(',').map(v => v.trim()).filter(Boolean);
-        return cleaned.length > 0 ? cleaned : undefined;
-    }
-    return undefined;
 }
 
 // ─── Route factory ──────────────────────────────────────────────────────────
@@ -44,26 +24,10 @@ export const createUsersRoutes = (layoutRoute: any) => {
         getParentRoute: () => layoutRoute,
         path: 'users',
         validateSearch: (raw: Record<string, unknown>): UsersRouteSearch => {
-            const pageNum = Number(raw.page);
-            const limitNum = Number(raw.limit);
-            const searchStr = typeof raw.search === 'string' ? raw.search.trim() : undefined;
-            const sortBy = typeof raw.sortBy === 'string' && raw.sortBy.trim() ? raw.sortBy.trim() : undefined;
-            const sortOrder = raw.sortOrder === 'asc' || raw.sortOrder === 'desc' ? raw.sortOrder : undefined;
-            const rolesSearch = typeof raw.rolesSearch === 'string' && raw.rolesSearch.trim() ? raw.rolesSearch : undefined;
             const role = typeof raw.role === 'string' && raw.role.trim() ? raw.role.trim() : undefined;
 
             return {
                 tab: raw.tab === 'roles' ? 'roles' : raw.tab === 'users' ? 'users' : undefined,
-                page: Number.isFinite(pageNum) && pageNum > 1 ? Math.floor(pageNum) : undefined,
-                limit: Number.isFinite(limitNum) && limitNum > 0 && limitNum <= 100 && limitNum !== DEFAULT_USERS_PAGE_SIZE
-                    ? Math.floor(limitNum)
-                    : undefined,
-                search: searchStr || undefined,
-                sortBy,
-                sortOrder: sortBy ? sortOrder : undefined,
-                isActive: parseStringArrayParam(raw.isActive),
-                roles: parseStringArrayParam(raw.roles),
-                rolesSearch,
                 role,
             };
         },
@@ -75,23 +39,13 @@ export const createUsersRoutes = (layoutRoute: any) => {
         },
         loaderDeps: ({ search }) => ({
             tab: search.tab ?? 'users',
-            page: search.page ?? 1,
-            limit: search.limit ?? DEFAULT_USERS_PAGE_SIZE,
-            search: search.search,
-            sortBy: search.sortBy,
-            sortOrder: search.sortOrder,
-            isActive: search.isActive,
-            roles: search.roles,
         }),
         loader: ({ deps }) => {
             if (deps.tab === 'roles') {
                 void queryClient.prefetchQuery(rbacQueries.roles());
             } else {
-                const { tab: _tab, ...listDeps } = deps;
-                void queryClient.prefetchQuery(rbacQueries.list(listDeps));
-                void queryClient.prefetchQuery(
-                    rbacQueries.facets(deps.search, { isActive: deps.isActive, roles: deps.roles })
-                );
+                void queryClient.prefetchQuery(rbacQueries.list({ page: 1, limit: DEFAULT_USERS_PAGE_SIZE }));
+                void queryClient.prefetchQuery(rbacQueries.facets());
                 void queryClient.prefetchQuery(saasQueries.subscription());
             }
         },

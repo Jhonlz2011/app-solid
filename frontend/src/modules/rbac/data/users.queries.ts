@@ -225,6 +225,7 @@ export function useCheckUserReferences(id: () => string | null | undefined, enab
             return await usersApi.canDeleteUser(id()!) as UserReferencesType;
         },
         enabled: enabled() && Boolean(id()),
+        placeholderData: keepPreviousData,
         staleTime: 10_000,
         gcTime: GC_TIME.PREFLIGHT,
         retry: false,

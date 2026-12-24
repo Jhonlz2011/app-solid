@@ -174,6 +174,7 @@ export interface DataTableProps<TData> {
     emptyIcon?: JSX.Element;
     emptyMessage?: string;
     emptyDescription?: string;
+    emptyAction?: JSX.Element;
 
     // Expose table instance for external control (e.g., column configuration)
     tableRef?: (table: Table<TData>) => void;
@@ -218,6 +219,7 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
         'emptyIcon',
         'emptyMessage',
         'emptyDescription',
+        'emptyAction',
         'tableRef',
         'class',
     ]);
@@ -430,6 +432,7 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                                                 icon={local.emptyIcon}
                                                 message={local.emptyMessage ?? 'No hay datos'}
                                                 description={local.emptyDescription ?? 'No se encontraron registros'}
+                                                action={local.emptyAction}
                                             />
                                         </TableCell>
                                     </TableRow>

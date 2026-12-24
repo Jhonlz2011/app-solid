@@ -15,6 +15,8 @@ export interface FormDialogProps {
     submitLabel?: string;
     cancelLabel?: string;
     isLoading?: boolean;
+    /** Disables submit button (e.g. when TanStack Form has no unsaved changes or invalid fields) */
+    submitDisabled?: boolean;
     maxWidth?: 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl';
     /** Optional subtitle or description below title */
     subtitle?: string;
@@ -111,6 +113,7 @@ export const FormDialog: Component<FormDialogProps> = (rawProps) => {
                                     type="submit"
                                     form={formId}
                                     variant="primary"
+                                    disabled={props.submitDisabled}
                                     loading={props.isLoading}
                                     loadingText="Guardando..."
                                 >

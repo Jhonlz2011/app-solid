@@ -16,8 +16,11 @@ import Tooltip from '@overlay/Tooltip';
 import { SearchInput } from '@form/SearchInput';
 import { Tabs, TabsList, TabsTrigger } from '@/shared/ui/form/Tabs';
 import { DropdownMenu } from '@display/DropdownMenu';
+import { EmptyState } from '@display/EmptyState';
+import { ErrorState } from '@display/ErrorState';
 import { DataTableSelectionBar, SelectionBarAction, SelectionBarSeparator } from '@shared/ui/DataTable/DataTableSelectionBar';
 import { DataTableColumnVisibility } from '@shared/ui/DataTable/DataTableColumnVisibility';
+import Button from '@form/Button';
 import LinkButton from '@form/LinkButton';
 import ConfirmDialog from '@overlay/ConfirmDialog';
 // Feature components
@@ -74,7 +77,7 @@ const UsersRolesPage: Component = () => {
                             </Show>
                             <Show when={state.activeTab() === 'roles' && state.auth.canAdd('roles')}>
                                 <LinkButton to="/users/role/new" search={(prev: any) => ({ ...prev, tab: 'roles' })} preload="intent" icon={<PlusIcon />}>
-                                    <span class="hidden @md:inline">Nuevo </span>
+                                    <span class="hidden @md:inline">Nuevo</span>
                                 </LinkButton>
                             </Show>
                         </div>
@@ -92,10 +95,10 @@ const UsersRolesPage: Component = () => {
                         />
                         <DataTableColumnVisibility table={state.tableInstance()} />
 
-                        <Show when={subscriptionQuery.data}>
+                        <Show when={!subscriptionQuery.isPending ? subscriptionQuery.data : undefined}>
                             {(sub) => {
                                 const isUnlimited = () =>
-                                    sub().users.max == null || sub().users.max >= UNLIMITED_SEAT_THRESHOLD;
+                                    sub().users.max == null || sub().users.max < 0 || sub().users.max >= UNLIMITED_SEAT_THRESHOLD;
                                 const licenseTooltip = () => {
                                     const base = isUnlimited()
                                         ? `${sub().users.active} licencias activas (plan ilimitado)`
@@ -145,80 +148,117 @@ const UsersRolesPage: Component = () => {
                 {/* Users tab — DataTable */}
                 <Show when={state.activeTab() === 'users'}>
                     <div class="bg-card border border-border rounded-2xl shadow-card-soft h-full overflow-auto relative">
-                        <DataTable
-                            data={state.users()}
-                            columns={state.columns() as any}
-                            isLoading={state.usersQuery.isPending}
-                            isPlaceholderData={state.usersQuery.isPlaceholderData}
-                            pagination={{ pageIndex: state.page() - 1, pageSize: state.pageSize() }}
-                            onPaginationChange={() => { }}
-                            pageCount={state.usersMeta()?.pageCount ?? 1}
-                            totalRows={state.totalUsers()}
-                            cursorPagination={{
-                                hasNextPage: state.hasNextPage(),
-                                hasPrevPage: state.hasPrevPage(),
-                                onNextPage: state.handleNextPage,
-                                onPrevPage: state.handlePrevPage,
-                                onFirstPage: state.handleFirstPage,
-                                onLastPage: state.handleLastPage,
-                                onPageSizeChange: state.handlePageSizeChange,
-                            }}
-                            sorting={state.sorting()}
-                            onSortingChange={state.handleSortChange}
-                            enableRowSelection={(row) => !isSuperadminUser(row.original) && row.original.id !== state.auth.user()?.id}
-                            rowSelection={state.rowSelection()}
-                            onRowSelectionChange={state.setRowSelection}
-                            getRowId={(row) => String(row.id)}
-                            enableColumnPinning={true}
-                            columnVisibility={state.columnVisibility()}
-                            onColumnVisibilityChange={state.setColumnVisibility}
-                            columnPinning={state.columnPinning()}
-                            onColumnPinningChange={state.setColumnPinning}
-                            onRowHover={state.handlePrefetchUser}
-                            enableVirtualization={state.users().length > 25}
-                            estimatedRowHeight={56}
-                            emptyIcon={<UsersIcon />}
-                            emptyMessage="No hay usuarios"
-                            emptyDescription="Crea uno nuevo para comenzar"
-                            tableRef={(table) => state.setTableInstance(table)}
-                        />
+                        <Show
+                            when={!state.usersQuery.isError}
+                            fallback={
+                                <ErrorState
+                                    title="No se pudieron cargar los usuarios"
+                                    description={state.usersQuery.error instanceof Error ? state.usersQuery.error.message : 'Ocurrió un error al consultar el servidor.'}
+                                    onRetry={() => void state.usersQuery.refetch()}
+                                    retryLabel="Reintentar"
+                                />
+                            }
+                        >
+                            <DataTable
+                                data={state.users()}
+                                columns={state.columns() as any}
+                                isLoading={state.usersQuery.isPending}
+                                isPlaceholderData={state.usersQuery.isPlaceholderData}
+                                pagination={{ pageIndex: state.page() - 1, pageSize: state.pageSize() }}
+                                onPaginationChange={() => { }}
+                                pageCount={state.usersMeta()?.pageCount ?? 1}
+                                totalRows={state.totalUsers()}
+                                cursorPagination={{
+                                    hasNextPage: state.hasNextPage(),
+                                    hasPrevPage: state.hasPrevPage(),
+                                    onNextPage: state.handleNextPage,
+                                    onPrevPage: state.handlePrevPage,
+                                    onFirstPage: state.handleFirstPage,
+                                    onLastPage: state.handleLastPage,
+                                    onPageSizeChange: state.handlePageSizeChange,
+                                }}
+                                sorting={state.sorting()}
+                                onSortingChange={state.handleSortChange}
+                                enableRowSelection={(row) => !isSuperadminUser(row.original) && row.original.id !== state.auth.user()?.id}
+                                rowSelection={state.rowSelection()}
+                                onRowSelectionChange={state.setRowSelection}
+                                getRowId={(row) => String(row.id)}
+                                enableColumnPinning={true}
+                                columnVisibility={state.columnVisibility()}
+                                onColumnVisibilityChange={state.setColumnVisibility}
+                                columnPinning={state.columnPinning()}
+                                onColumnPinningChange={state.setColumnPinning}
+                                onRowHover={state.handlePrefetchUser}
+                                enableVirtualization={state.users().length > 25}
+                                estimatedRowHeight={56}
+                                emptyIcon={<UsersIcon class="size-10 text-muted/40" />}
+                                emptyMessage={state.userSearch().trim() ? `Sin resultados para "${state.userSearch().trim()}"` : 'No hay usuarios'}
+                                emptyDescription={state.userSearch().trim() ? 'Prueba con otro nombre, usuario o correo.' : 'Crea uno nuevo para comenzar'}
+                                emptyAction={
+                                    <Show when={state.userSearch().trim()}>
+                                        <Button variant="outline" flat size="sm" onClick={() => state.handleSearchInput('')}>
+                                            Limpiar búsqueda
+                                        </Button>
+                                    </Show>
+                                }
+                                tableRef={(table) => state.setTableInstance(table)}
+                            />
+                        </Show>
                     </div>
                 </Show>
 
                 <Show when={state.activeTab() === 'roles'}>
                     <div class="h-full overflow-y-auto pr-1 pb-2">
                         <Show
-                            when={!state.rolesQuery.isPending}
+                            when={!state.rolesQuery.isError}
                             fallback={
-                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                                    <For each={Array(6)}>
-                                        {() => <div class="h-44 bg-surface rounded-2xl animate-pulse" />}
-                                    </For>
-                                </div>
+                                <ErrorState
+                                    title="No se pudieron cargar los roles"
+                                    description={state.rolesQuery.error instanceof Error ? state.rolesQuery.error.message : 'Ocurrió un error al consultar el servidor.'}
+                                    onRetry={() => void state.rolesQuery.refetch()}
+                                    retryLabel="Reintentar"
+                                />
                             }
                         >
                             <Show
-                                when={state.filteredRoles().length > 0}
+                                when={!state.rolesQuery.isPending}
                                 fallback={
-                                    <div class="flex flex-col items-center justify-center py-20 text-center">
-                                        <IdCardIcon class="size-10 opacity-20 mb-4" />
-                                        <p class="text-muted">
-                                            {state.rolesSearch() ? 'Sin resultados para la búsqueda' : 'No hay roles definidos'}
-                                        </p>
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                                        <For each={Array(6)}>
+                                            {() => <div class="h-44 bg-surface rounded-2xl animate-pulse" />}
+                                        </For>
                                     </div>
                                 }
                             >
-                                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                                    <For each={state.filteredRoles()}>
-                                        {(role) => (
-                                            <RoleCard
-                                                role={role}
-                                                onPrefetch={() => state.handlePrefetchRole(role)}
-                                                onDelete={() => state.handleDeleteRole(role)}
-                                            />
-                                        )}
-                                    </For>
-                                </div>
+                                <Show
+                                    when={state.filteredRoles().length > 0}
+                                    fallback={
+                                        <EmptyState
+                                            icon={<IdCardIcon class="size-10 text-muted/30" />}
+                                            message={state.rolesSearch().trim() ? `Sin resultados para "${state.rolesSearch().trim()}"` : 'No hay roles definidos'}
+                                            description={state.rolesSearch().trim() ? 'Intenta con otro término de búsqueda.' : undefined}
+                                            action={
+                                                <Show when={state.rolesSearch().trim()}>
+                                                    <Button variant="outline" flat size="sm" onClick={() => state.handleRolesSearch('')}>
+                                                        Limpiar búsqueda
+                                                    </Button>
+                                                </Show>
+                                            }
+                                        />
+                                    }
+                                >
+                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                                        <For each={state.filteredRoles()}>
+                                            {(role) => (
+                                                <RoleCard
+                                                    role={role}
+                                                    onPrefetch={() => state.handlePrefetchRole(role)}
+                                                    onDelete={() => state.handleDeleteRole(role)}
+                                                />
+                                            )}
+                                        </For>
+                                    </div>
+                                </Show>
                             </Show>
                         </Show>
                     </div>

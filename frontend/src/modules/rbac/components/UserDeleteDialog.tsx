@@ -80,6 +80,9 @@ const UserDeleteDialog: Component<UserDeleteDialogProps> = (props) => {
     };
 
     const hardDeleteDescription = () => {
+        if (refsQuery.isPending) {
+            return 'Quita al usuario y sus roles de esta empresa sin afectar su cuenta global.';
+        }
         const data = refsQuery.data as UserReferencesType | undefined;
         if (data?.willPurgeStubAccount) {
             return 'Cancelará la invitación pendiente de forma definitiva.';

@@ -1,4 +1,4 @@
-import { Component, For, Show, createSignal, createMemo, createEffect, on, onCleanup } from 'solid-js';
+import { Component, For, Show, createSignal, createMemo, createEffect, on } from 'solid-js';
 import { useParams } from '@tanstack/solid-router';
 import { toast } from 'solid-sonner';
 import { useQueryClient } from '@tanstack/solid-query';
@@ -6,6 +6,7 @@ import { FormDialog } from '@/shared/ui/overlay/FormDialog';
 import { useSheetNavigation } from '@shared/hooks/useSheetNavigation';
 import { Avatar } from '@/shared/ui/display/Avatar';
 import { RoleBadge } from '@display/Badge';
+import { EmptyState } from '@display/EmptyState';
 import { ErrorState } from '@display/ErrorState';
 import { SearchInput } from '@form/SearchInput';
 import Button from '@form/Button';
@@ -13,7 +14,6 @@ import ConfirmDialog from '@overlay/ConfirmDialog';
 import { UserMinusIcon } from '@icons/UserMinusIcon';
 import { PlusIcon } from '@icons/PlusIcon';
 import { UsersIcon } from '@icons/UsersIcon';
-import { ShieldIcon } from '@icons/ShieldIcon';
 
 import { rbacKeys } from '../data/users.keys';
 import {
@@ -47,12 +47,12 @@ export interface RoleUsersDialogProps {
 export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
     const auth = useAuth();
     const params = useParams({ strict: false }) as () => { roleId?: string };
-    const { close, navigateAway } = useSheetNavigation(props);
+    const { close } = useSheetNavigation(props);
 
     const resolvedRoleId = () => props.roleId ?? (params()?.roleId ? Number(params().roleId) : null);
     const roleQuery = useRole(resolvedRoleId);
-    const resolvedRoleName = () => props.roleName || roleQuery.data?.name || 'Rol';
-    const policy = createMemo(() => getRolePolicy({ name: resolvedRoleName(), is_system: roleQuery.data?.is_system }, auth));
+    const resolvedRoleName = () => props.roleName || (!roleQuery.isPending ? roleQuery.data?.name : undefined) || 'Rol';
+    const policy = createMemo(() => getRolePolicy({ name: resolvedRoleName(), is_system: !roleQuery.isPending ? roleQuery.data?.is_system : undefined }, auth));
     const canAssignUsers = () => policy().canManageUsers && auth.canRead('users');
     const canRemoveUsers = () => policy().canManageUsers;
 
@@ -66,27 +66,19 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
     const [search, setSearch] = createSignal('');
     const [showAddPanel, setShowAddPanel] = createSignal(false);
     const [addSearch, setAddSearch] = createSignal('');
-    const [debouncedAddSearch, setDebouncedAddSearch] = createSignal('');
     const [confirmRemove, setConfirmRemove] = createSignal<{ userId: string; username: string } | null>(null);
 
-    // Reset state when dialog closes/opens
+    // Reset state when dialog opens
     createEffect(on(() => props.isOpen, (open) => {
         if (open) {
             setShowAddPanel(false);
             setAddSearch('');
-            setDebouncedAddSearch('');
         }
     }));
 
-    // Debounce addSearch — 300ms
-    createEffect(on(addSearch, (val) => {
-        const timer = setTimeout(() => setDebouncedAddSearch(val), 300);
-        onCleanup(() => clearTimeout(timer));
-    }));
-
-    // ── All users query (for add panel) — only fetches when panel is open ──
+    // ── All users query (for add panel) — SearchInput already debounces 300ms ──
     const allUsersFilters = () => ({
-        search: debouncedAddSearch() || undefined,
+        search: addSearch().trim() || undefined,
         page: 1,
         limit: 50,
     });
@@ -268,12 +260,17 @@ export const RoleUsersDialog: Component<RoleUsersDialogProps> = (props) => {
                         <Show
                             when={filteredRoleUsers().length > 0}
                             fallback={
-                                <div class="flex flex-col items-center justify-center py-10 text-center">
-                                    <UsersIcon class="size-8 opacity-20 mb-3" />
-                                    <p class="text-sm text-muted">
-                                        {search() ? 'Sin resultados' : 'No hay usuarios asignados a este rol'}
-                                    </p>
-                                </div>
+                                <EmptyState
+                                    icon={<UsersIcon class="size-8 text-muted/30" />}
+                                    message={search().trim() ? `Sin resultados para "${search().trim()}"` : 'No hay usuarios asignados a este rol'}
+                                    action={
+                                        <Show when={search().trim()}>
+                                            <Button variant="outline" flat size="sm" onClick={() => setSearch('')}>
+                                                Limpiar búsqueda
+                                            </Button>
+                                        </Show>
+                                    }
+                                />
                             }
                         >
                             <div class="space-y-1">

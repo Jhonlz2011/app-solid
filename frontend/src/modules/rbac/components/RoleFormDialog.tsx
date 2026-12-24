@@ -3,6 +3,7 @@ import { createForm } from '@tanstack/solid-form';
 import { useParams } from '@tanstack/solid-router';
 import { toast } from 'solid-sonner';
 import { FormDialog } from '@/shared/ui/overlay/FormDialog';
+import Tooltip from '@overlay/Tooltip';
 import { useSheetNavigation } from '@shared/hooks/useSheetNavigation';
 import { TextField, FieldLabel } from '@form/TextField';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@form/Select';
@@ -24,11 +25,11 @@ import {
     useCreateRole, useUpdateRole, useUpdateRolePermissions,
 } from '../data/users.mutations';
 import { usersApi } from '../data/users.api';
-import { ShieldIcon } from '@icons/ShieldIcon';
+import { LockIcon } from '@icons/LockIcon';
 import { CopyIcon } from '@icons/CopyIcon';
 
 // =============================================================================
-// Types
+// Types & Helpers
 // =============================================================================
 
 export interface RoleFormDialogProps {
@@ -38,6 +39,11 @@ export interface RoleFormDialogProps {
     roleId?: number;
     isOpen?: boolean;
     onClose?: () => void;
+}
+
+/** Canonical deduplicated + sorted list so TanStack Form `isDefaultValue` detects real diffs accurately */
+function canonicalSlugs(slugs: readonly string[]): PermissionSlug[] {
+    return Array.from(new Set(slugs)).sort() as PermissionSlug[];
 }
 
 // =============================================================================
@@ -66,14 +72,13 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
     const updateRoleMutation = useUpdateRole();
     const updatePermsMutation = useUpdateRolePermissions();
 
-    // ── Permission selection & template copy state ───────────────────────────
+    // ── Template copy & submit attempt state ─────────────────────────────────
     const [hasAttemptedSubmit, setHasAttemptedSubmit] = createSignal(false);
-    const [selectedPermSlugs, setSelectedPermSlugs] = createSignal<PermissionSlug[]>([]);
     const [copyingFromId, setCopyingFromId] = createSignal<string>('');
     const [isCopyingTemplate, setIsCopyingTemplate] = createSignal(false);
 
-    // ── Derived mutability rules (centralized via getRolePolicy) ─────────────
-    const roleData = () => roleQuery.data;
+    // ── Derived mutability rules (Suspense-safe read + centralized policy) ───
+    const roleData = () => (!roleQuery.isPending ? roleQuery.data : undefined);
     const policy = createMemo(() => getRolePolicy(roleData(), auth, isEdit()));
     const isSuperadminRole = () => policy().isSuperadmin;
     const isAccountantRole = () => policy().isAccountant;
@@ -83,11 +88,12 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
     const isNameLocked = () => policy().isNameLocked;
     const blockedActions = () => policy().blockedActions;
 
-    // ── TanStack Form ────────────────────────────────────────────────────────
+    // ── TanStack Form (single source of truth: metadata + permissionSlugs) ───
     const form = createForm(() => ({
         defaultValues: {
             name: '',
             description: '',
+            permissionSlugs: [] as PermissionSlug[],
         },
         validators: {
             onChange: ({ value }) => {
@@ -116,12 +122,13 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
             const name = value.name.trim();
             const description = value.description.trim() || undefined;
             const targetRoleId = resolvedRoleId();
+            const permissionSlugs = value.permissionSlugs;
 
             try {
                 if (isPermissionsOnly() && targetRoleId) {
                     await updatePermsMutation.mutateAsync({
                         roleId: targetRoleId,
-                        permissionSlugs: selectedPermSlugs(),
+                        permissionSlugs,
                     });
                     toast.success('Permisos actualizados correctamente');
                 } else if (isEdit() && targetRoleId) {
@@ -130,7 +137,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                         id: targetRoleId,
                         name: isNameLocked() ? (roleData()?.name ?? name) : name,
                         description,
-                        permissionSlugs: selectedPermSlugs(),
+                        permissionSlugs,
                     });
                     toast.success('Rol actualizado correctamente');
                 } else {
@@ -138,7 +145,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                     await createMutation.mutateAsync({
                         name,
                         description,
-                        permissionSlugs: selectedPermSlugs(),
+                        permissionSlugs,
                     });
                     toast.success(`Rol "${name}" creado correctamente`);
                 }
@@ -149,47 +156,50 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         },
     }));
 
-    // Sync form fields from server when editing
+    // Fine-grained TanStack Form store subscriptions (standard pattern)
+    const selectedPermSlugs = form.useStore((s) => s.values.permissionSlugs);
+    const formStatus = form.useStore((s) => ({
+        canSubmit: s.canSubmit,
+        isDefaultValue: s.isDefaultValue,
+        isValidating: s.isValidating,
+    }));
+
+    // Sync initial baseline from server once role + rolePermissions are loaded
     createEffect(on(
-        () => [props.isOpen ?? true, resolvedRoleId(), roleQuery.data] as const,
-        ([open, _id, data]) => {
+        () => [
+            props.isOpen ?? true,
+            resolvedRoleId(),
+            roleData(),
+            !rolePermsQuery.isPending ? rolePermsQuery.data : undefined,
+        ] as const,
+        ([open, _id, data, perms]) => {
             if (!open) return;
-            if (isEdit() && data) {
+            if (isEdit() && data && perms) {
                 form.reset({
                     name: data.name ?? '',
                     description: data.description ?? '',
+                    permissionSlugs: canonicalSlugs(perms.map((p) => p.slug)),
                 });
             } else if (!isEdit()) {
-                form.reset({ name: '', description: '' });
+                form.reset({ name: '', description: '', permissionSlugs: [] });
             }
         }
     ));
 
-    // Sync permissions from server when editing
-    createEffect(on(
-        () => rolePermsQuery.data,
-        (perms) => {
-            if (isEdit() && perms) {
-                setSelectedPermSlugs(perms.map(p => p.slug as PermissionSlug));
-            }
-        }
-    ));
-
-    // Reset when dialog opens in create mode
+    // Reset transient UI state when dialog opens in create mode
     createEffect(on(
         () => props.isOpen,
         (open) => {
             if (open && !isEdit()) {
-                setSelectedPermSlugs([]);
                 setCopyingFromId('');
                 setHasAttemptedSubmit(false);
-                form.reset({ name: '', description: '' });
+                form.reset({ name: '', description: '', permissionSlugs: [] });
             }
         }
     ));
 
     // ── Derived UI state ─────────────────────────────────────────────────────
-    const selectedSet = createMemo(() => new Set(selectedPermSlugs()));
+    const selectedSet = createMemo(() => new Set<string>(selectedPermSlugs()));
     const isPending = () =>
         createMutation.isPending || updateRoleMutation.isPending || updatePermsMutation.isPending;
 
@@ -246,11 +256,20 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         void allPermsQuery.refetch();
     };
 
-    const isReady = () => !isEdit() || (Boolean(roleQuery.data) && !rolePermsQuery.isPending && !allPermsQuery.isPending);
+    const isReady = () => !isEdit() || (Boolean(roleData()) && !rolePermsQuery.isPending && !allPermsQuery.isPending);
+
+    const isSubmitDisabled = () => {
+        if (isPending() || isReadOnly() || !isReady() || formStatus().isValidating) return true;
+        if (isEdit()) {
+            return formStatus().isDefaultValue || !formStatus().canSubmit;
+        }
+        return false;
+    };
 
     const allowedPermsMap = createMemo(() => {
         const map = new Map<string, { slug: string; planAllowed?: boolean }>();
-        for (const perm of allPermsQuery.data?.all ?? []) {
+        const all = !allPermsQuery.isPending ? (allPermsQuery.data?.all ?? []) : [];
+        for (const perm of all) {
             if (perm.planAllowed !== false) {
                 map.set(perm.slug, perm);
             }
@@ -258,10 +277,8 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         return map;
     });
 
-    const allowedPermsCount = () => allowedPermsMap().size;
-
     const templateRoles = createMemo(() =>
-        (rolesQuery.data ?? []).filter(r => r.name !== SYSTEM_ROLES.SUPERADMIN)
+        ((!rolesQuery.isPending ? rolesQuery.data : undefined) ?? []).filter(r => r.name !== SYSTEM_ROLES.SUPERADMIN)
     );
 
     interface TemplateOption {
@@ -283,20 +300,18 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         () => templateOptions().find((opt) => opt.value === copyingFromId()) ?? templateOptions()[0],
     );
 
-    const systemNotice = createMemo(() => {
+    // Compact lock indicator tooltip (replaces full-width warning banners)
+    const lockTooltip = createMemo(() => {
         if (isSuperadminRole()) {
-            return { tone: 'warning' as const, text: 'Rol propietario del sistema — solo lectura.' };
+            return 'Rol propietario del sistema — solo lectura';
         }
         if (isSystem() && !isCallerSuperadmin()) {
-            return { tone: 'warning' as const, text: 'Rol protegido del sistema — solo el Super Administrador puede editar sus permisos.' };
+            return 'Rol protegido del sistema — solo el Super Administrador puede editar sus permisos';
         }
         if (isSystem() && isCallerSuperadmin()) {
-            return {
-                tone: 'info' as const,
-                text: isAccountantRole()
-                    ? 'Rol del sistema: nombre bloqueado y acciones destructivas restringidas.'
-                    : 'Rol del sistema: identificador bloqueado; puedes ajustar sus permisos.',
-            };
+            return isAccountantRole()
+                ? 'Rol del sistema: nombre bloqueado y acciones destructivas restringidas'
+                : 'Rol del sistema: nombre bloqueado; puedes ajustar sus permisos';
         }
         return null;
     });
@@ -307,31 +322,34 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         return blockedActions().includes(action);
     };
 
+    const setPermissions = (slugs: readonly string[]) => {
+        form.setFieldValue('permissionSlugs', canonicalSlugs(slugs));
+    };
+
     const handleToggle = (slug: string) => {
         if (isReadOnly() || isBlockedSlug(slug)) return;
         if (allowedPermsMap().size > 0 && !allowedPermsMap().has(slug)) return;
-        const permSlug = slug as PermissionSlug;
-        setSelectedPermSlugs(prev =>
-            prev.includes(permSlug) ? prev.filter(s => s !== permSlug) : [...prev, permSlug]
-        );
+        const current = selectedPermSlugs();
+        const next = current.includes(slug as PermissionSlug)
+            ? current.filter((s) => s !== slug)
+            : [...current, slug];
+        setPermissions(next);
     };
 
     const handleModuleToggle = (prefix: string, selected: boolean) => {
         if (isReadOnly()) return;
-        const perms = allPermsQuery.data?.all ?? [];
+        const perms = (!allPermsQuery.isPending ? allPermsQuery.data?.all : undefined) ?? [];
         const moduleSlugs = perms
             .filter(p => p.slug.startsWith(prefix + '.') && p.planAllowed !== false && !isBlockedSlug(p.slug))
-            .map(p => p.slug as PermissionSlug);
-        setSelectedPermSlugs(prev => {
-            const set = new Set(prev);
-            moduleSlugs.forEach(slug => (selected ? set.add(slug) : set.delete(slug)));
-            return Array.from(set);
-        });
+            .map(p => p.slug);
+        const set = new Set<string>(selectedPermSlugs());
+        moduleSlugs.forEach(slug => (selected ? set.add(slug) : set.delete(slug)));
+        setPermissions(Array.from(set));
     };
 
     const handleBulkSelect = (slugs: string[]) => {
         if (isReadOnly()) return;
-        setSelectedPermSlugs(slugs.filter(s => !isBlockedSlug(s)) as PermissionSlug[]);
+        setPermissions(slugs.filter(s => !isBlockedSlug(s)));
     };
 
     const handleCopyFromRole = async (sourceRoleIdStr: string) => {
@@ -342,16 +360,15 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
         setIsCopyingTemplate(true);
         try {
             const perms = await usersApi.getRolePermissions(sourceId);
+            const all = (!allPermsQuery.isPending ? allPermsQuery.data?.all : undefined) ?? [];
             const allowedSet = new Set(
-                (allPermsQuery.data?.all ?? [])
-                    .filter(p => p.planAllowed !== false)
-                    .map(p => p.slug)
+                all.filter(p => p.planAllowed !== false).map(p => p.slug)
             );
             const slugs = perms
-                .map(p => p.slug as PermissionSlug)
+                .map(p => p.slug)
                 .filter(slug => allowedSet.size === 0 || allowedSet.has(slug));
-            setSelectedPermSlugs(slugs);
-            const sourceRole = rolesQuery.data?.find(r => r.id === sourceId);
+            setPermissions(slugs);
+            const sourceRole = templateRoles().find(r => r.id === sourceId);
             toast.success(`Se copiaron ${slugs.length} permisos desde "${getRoleDisplayLabel(sourceRole?.name ?? '')}"`);
         } catch (err: any) {
             toast.error(err?.message || 'No se pudieron cargar los permisos del rol seleccionado');
@@ -362,6 +379,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
 
     const handleSubmit = (e: Event) => {
         e.preventDefault();
+        e.stopPropagation();
         if (isReadOnly()) return;
         setHasAttemptedSubmit(true);
         form.handleSubmit();
@@ -377,18 +395,23 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                 subtitle={subtitle()}
                 titleExtra={
                     <Show when={isEdit() && roleData()}>
-                        <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-1.5">
                             <RoleBadge name={roleData()!.name} />
-                            <Show when={isPermissionsOnly()}>
-                                <span class="text-xs text-muted tabular-nums">
-                                    {selectedPermSlugs().length}/{allowedPermsCount()}
-                                </span>
+                            <Show when={lockTooltip()}>
+                                {(tip) => (
+                                    <Tooltip content={tip()} placement="bottom">
+                                        <span class="inline-flex items-center justify-center size-6 rounded-lg bg-surface border border-border/70 text-muted">
+                                            <LockIcon class="size-3.5" />
+                                        </span>
+                                    </Tooltip>
+                                )}
                             </Show>
                         </div>
                     </Show>
                 }
                 onSubmit={handleSubmit}
                 submitLabel={submitLabel()}
+                submitDisabled={isSubmitDisabled()}
                 isLoading={isPending()}
                 maxWidth="xl"
                 hideFooter={isReadOnly() || Boolean(loadError())}
@@ -415,22 +438,6 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                         </div>
                     }
                 >
-                    {/* System role status notice (single compact line) */}
-                    <Show when={systemNotice()} keyed>
-                        {(notice) => (
-                            <div
-                                class={`flex items-center gap-2 text-xs rounded-xl px-3.5 py-2.5 border ${
-                                    notice.tone === 'warning'
-                                        ? 'text-warning bg-warning/10 border-warning/20'
-                                        : 'text-info bg-info/10 border-info/20'
-                                }`}
-                            >
-                                <ShieldIcon class="size-4 shrink-0" />
-                                <span>{notice.text}</span>
-                            </div>
-                        )}
-                    </Show>
-
                     {/* Name + Description — hidden in permissions-only mode */}
                     <Show when={!isPermissionsOnly()}>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -482,7 +489,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                                     const val = opt?.value ?? '';
                                     if (!val) {
                                         setCopyingFromId('');
-                                        setSelectedPermSlugs([]);
+                                        setPermissions([]);
                                     } else {
                                         void handleCopyFromRole(val);
                                     }
@@ -533,12 +540,12 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                     </Show>
 
                     {/* Permissions Matrix */}
-                    <div class="space-y-2">
+                    <div class={isPermissionsOnly() ? '' : 'space-y-2'}>
                         <Show when={!isPermissionsOnly()}>
                             <FieldLabel>Permisos del rol</FieldLabel>
                         </Show>
                         <PermissionMatrix
-                            allPermissions={allPermsQuery.data?.all ?? []}
+                            allPermissions={(!allPermsQuery.isPending ? allPermsQuery.data?.all : undefined) ?? []}
                             selectedSlugs={selectedSet()}
                             onToggle={handleToggle}
                             onModuleToggle={handleModuleToggle}
@@ -546,6 +553,7 @@ export const RoleFormDialog: Component<RoleFormDialogProps> = (props) => {
                             disabled={isReadOnly() || isPending()}
                             blockedActions={blockedActions()}
                             blockedActionsReason="El rol Contador no permite acciones destructivas (.delete / .destroy)"
+                            flushTop={isPermissionsOnly()}
                         />
                     </div>
                 </Show>

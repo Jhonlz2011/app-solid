@@ -145,9 +145,9 @@ export const UserCreateForm: Component<UserCreateFormProps> = (props) => {
 
     const checkQuery = useCheckUserEmail(checkedEmail);
 
-    const isAlreadyMember = createMemo(() => Boolean(checkQuery.data?.isAlreadyMember));
-    const alreadyMemberStatus = createMemo(() => checkQuery.data?.membershipStatus);
-    const isExistingUser = createMemo(() => Boolean(checkQuery.data?.exists && !checkQuery.data?.isAlreadyMember));
+    const isAlreadyMember = createMemo(() => !checkQuery.isPending && Boolean(checkQuery.data?.isAlreadyMember));
+    const alreadyMemberStatus = createMemo(() => (!checkQuery.isPending ? checkQuery.data?.membershipStatus : undefined));
+    const isExistingUser = createMemo(() => !checkQuery.isPending && Boolean(checkQuery.data?.exists && !checkQuery.data?.isAlreadyMember));
 
     const handleModeSwitch = (nextMode: UserOnboardingMode) => {
         if (nextMode === 'direct' && isExistingUser()) return;

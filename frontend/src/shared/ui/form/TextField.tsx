@@ -102,9 +102,7 @@ interface TextFieldDescriptionProps {
     children: JSX.Element;
 }
 
-// ============================================================================
 // CONTEXT
-// ============================================================================
 interface TextFieldContextValue {
     id: string;
     value: () => string;
@@ -131,9 +129,7 @@ export const useTextFieldContext = () => {
     return context;
 };
 
-// ============================================================================
 // INPUT STYLES (shared)
-// ============================================================================
 const inputBaseStyles = `
     w-full bg-card-alt border border-border text-text text-sm
     rounded-xl px-4 py-2 outline-none

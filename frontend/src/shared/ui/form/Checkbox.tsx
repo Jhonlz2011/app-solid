@@ -62,7 +62,7 @@ export function Checkbox<TValue extends boolean | undefined | null = boolean | u
                 onChange={handleChange}
                 indeterminate={local.indeterminate}
                 class={`
-                    group inline-flex items-center gap-2 align-top cursor-pointer select-none 
+                    relative group inline-flex items-center gap-2 align-top cursor-pointer select-none 
                     data-disabled:cursor-not-allowed data-disabled:opacity-60
                     ${local.class ?? ''}
                 `}

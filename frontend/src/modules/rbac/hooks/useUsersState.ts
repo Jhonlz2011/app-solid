@@ -6,7 +6,6 @@
 import { createSignal, createMemo, createEffect, batch } from 'solid-js';
 import { useQueryClient } from '@tanstack/solid-query';
 import { useNavigate, useSearch } from '@tanstack/solid-router';
-import type { SortingState } from '@tanstack/solid-table';
 import { toast } from 'solid-sonner';
 import { copyToClipboard } from '@shared/utils/clipboard';
 import { buildFilterOptions } from '@shared/utils/facets.utils';
@@ -43,97 +42,49 @@ const MEMBERSHIP_STATUS_LABELS: Record<string, string> = {
     false: 'Inactivo',
 };
 
-function arraysEqual(a?: string[], b?: string[]): boolean {
-    const la = a ?? [];
-    const lb = b ?? [];
-    if (la.length !== lb.length) return false;
-    return la.every((v, i) => v === lb[i]);
-}
-
 export function useUsersState() {
     const navigate = useNavigate();
     const queryClient = useQueryClient();
     const auth = useAuth();
     const search = useSearch({ strict: false }) as () => UsersRouteSearch;
 
-    const initialSearchParams = search();
-
-    // ─── Tab state (URL-synced) ─────────────────────────────────
+    // ─── Tab state (URL-synced without ViewTransition lag) ──────
     const activeTab = (): TabKey => {
         const t = search()?.tab;
         return t === 'roles' ? 'roles' : 'users';
     };
 
     const handleTabChange = (tab: string) => {
-        navigate({ search: ((prev: any) => ({ ...prev, tab, rolesSearch: undefined })) as any, replace: true });
+        navigate({
+            search: ((prev: any) => ({ ...prev, tab })) as any,
+            replace: true,
+            viewTransition: false,
+        });
     };
 
-    // ─── Users tab state (initialized from URL search params) ───
+    // ─── Users tab state (local reactive state, matches ERP CRUD standard) ─
     let getQueryData = () => [] as UserListItemType[];
     let getQueryMeta = () => undefined as any;
-
-    const initialSorting: SortingState = initialSearchParams?.sortBy
-        ? [{ id: initialSearchParams.sortBy, desc: initialSearchParams.sortOrder === 'desc' }]
-        : [];
 
     const tableState = useDataTable<UserListItemType>({
         data: () => getQueryData(),
         meta: () => getQueryMeta(),
         isCursorBased: false,
-        initialPage: initialSearchParams?.page ?? 1,
-        initialPageSize: initialSearchParams?.limit ?? DEFAULT_USERS_PAGE_SIZE,
-        initialSearch: initialSearchParams?.search ?? '',
-        initialSorting,
+        initialPage: 1,
+        initialPageSize: DEFAULT_USERS_PAGE_SIZE,
     });
 
-    const [isActiveFilter, setIsActiveFilter] = createSignal<string[]>(initialSearchParams?.isActive ?? []);
-    const [rolesFilter, setRolesFilter] = createSignal<string[]>(initialSearchParams?.roles ?? []);
+    const [isActiveFilter, setIsActiveFilter] = createSignal<string[]>([]);
+    const [rolesFilter, setRolesFilter] = createSignal<string[]>([]);
 
     // ─── Roles tab state ────────────────────────────────────────
-    const [rolesSearch, setRolesSearch] = createSignal(initialSearchParams?.rolesSearch ?? '');
+    const [rolesSearch, setRolesSearch] = createSignal('');
 
     // ─── Confirm dialogs ────────────────────────────────────────
     const [deleteTarget, setDeleteTarget] = createSignal<UserListItemType | null>(null);
     const [confirmDeleteRole, setConfirmDeleteRole] = createSignal<{ id: number; name: string } | null>(null);
     const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = createSignal(false);
     const [showBulkRestoreConfirm, setShowBulkRestoreConfirm] = createSignal(false);
-
-    // ─── Sync users table state back to URL (deep-linkable) ─────
-    createEffect(() => {
-        const cur = search();
-        const nextPage = tableState.page() > 1 ? tableState.page() : undefined;
-        const nextLimit = tableState.pageSize() !== DEFAULT_USERS_PAGE_SIZE ? tableState.pageSize() : undefined;
-        const nextSearch = tableState.search().trim() || undefined;
-        const nextSortBy = tableState.sortBy() || undefined;
-        const nextSortOrder = nextSortBy ? tableState.sortOrder() : undefined;
-        const nextIsActive = isActiveFilter().length > 0 ? isActiveFilter() : undefined;
-        const nextRoles = rolesFilter().length > 0 ? rolesFilter() : undefined;
-
-        const changed =
-            cur?.page !== nextPage ||
-            cur?.limit !== nextLimit ||
-            cur?.search !== nextSearch ||
-            cur?.sortBy !== nextSortBy ||
-            cur?.sortOrder !== nextSortOrder ||
-            !arraysEqual(cur?.isActive, nextIsActive) ||
-            !arraysEqual(cur?.roles, nextRoles);
-
-        if (changed) {
-            navigate({
-                search: ((prev: any) => ({
-                    ...prev,
-                    page: nextPage,
-                    limit: nextLimit,
-                    search: nextSearch,
-                    sortBy: nextSortBy,
-                    sortOrder: nextSortOrder,
-                    isActive: nextIsActive,
-                    roles: nextRoles,
-                })) as any,
-                replace: true,
-            });
-        }
-    });
 
     // ─── Derived: filters ───────────────────────────────────────
     const usersFilters = createMemo<UsersFilters>(() => ({
@@ -314,10 +265,9 @@ export function useUsersState() {
         })
     );
 
-    // ─── Roles search (URL-synced) ──────────────────────────────
+    // ─── Roles search (local reactive state) ───────────────────
     const handleRolesSearch = (val: string) => {
         setRolesSearch(val);
-        navigate({ search: ((prev: any) => ({ ...prev, rolesSearch: val || undefined })) as any, replace: true });
     };
 
     return {
