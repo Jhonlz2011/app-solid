@@ -18,11 +18,11 @@ let isInitialLoad = true;
 
 // Capture original Zelys favicons before any tenant mutation so applyBranding(null) restores them cleanly
 const DEFAULT_FAVICON_FALLBACK = '/icons/logo-blank-192x192.png';
-let originalFaviconHrefs: Map<HTMLLinkElement, string> | null = null;
+let originalFaviconHrefs: WeakMap<HTMLLinkElement, string> | null = null;
 
 function captureDefaultFavicons(): void {
     if (typeof document === 'undefined' || originalFaviconHrefs !== null) return;
-    originalFaviconHrefs = new Map();
+    originalFaviconHrefs = new WeakMap();
     const iconLinks = document.querySelectorAll<HTMLLinkElement>("link[rel*='icon'], link[rel='apple-touch-icon']");
     iconLinks.forEach((link) => {
         const href = link.getAttribute('href') || DEFAULT_FAVICON_FALLBACK;
@@ -118,6 +118,11 @@ export const applyBranding = (tenant: TenantBrandingType | null) => {
     setState('tenant', tenant);
     if (tenant) {
         setState({ tenantUnavailable: false, unavailableSlug: null });
+        if (tenant.slug && typeof localStorage !== 'undefined') {
+            try {
+                localStorage.setItem(`branding:${tenant.slug}`, JSON.stringify(tenant));
+            } catch {}
+        }
     }
 
     const updateDOM = () => {
@@ -271,13 +276,29 @@ export const brandingActions = {
     loadBrandingForSlug: async (slug: string) => {
         if (state.tenant?.slug === slug) return;
 
+        let cachedTenant: TenantBrandingType | null = null;
+        if (typeof localStorage !== 'undefined') {
+            const cachedRaw = localStorage.getItem(`branding:${slug}`);
+            if (cachedRaw) {
+                try {
+                    const parsed = JSON.parse(cachedRaw) as TenantBrandingType;
+                    if (parsed && parsed.slug === slug) {
+                        cachedTenant = parsed;
+                        applyBranding(cachedTenant);
+                    }
+                } catch {
+                    localStorage.removeItem(`branding:${slug}`);
+                }
+            }
+        }
+
         activeBrandingAbort?.abort();
         activeBrandingAbort = new AbortController();
         try {
             const tenantInfo = await authApi.getTenantInfo(slug, activeBrandingAbort.signal);
-            setState({ tenant: tenantInfo, error: null, tenantUnavailable: false, unavailableSlug: null });
-            localStorage.setItem(`branding:${slug}`, JSON.stringify(tenantInfo));
-            applyBranding(tenantInfo);
+            if (!cachedTenant || JSON.stringify(tenantInfo) !== JSON.stringify(cachedTenant)) {
+                applyBranding(tenantInfo);
+            }
         } catch (err: any) {
             if (err?.name === 'AbortError') return;
             console.warn('Branding sync for slug failed:', err);

@@ -9,9 +9,9 @@ import { authClient } from '@shared/lib/auth-client';
 import { throwApiError } from '@shared/utils/api-errors';
 
 export const profileApi = {
-    getMe: async () => {
-        const { data, error } = await api.profile.me.get();
-        if (error) throwApiError(error);
+    getMe: async (signal?: AbortSignal) => {
+        const { data, error } = await api.profile.me.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -38,15 +38,15 @@ export const profileApi = {
         return data!;
     },
 
-    verifyMfa: async (code: string) => {
-        const { data, error } = await api.profile.security.mfa.verify.post({ code });
+    verifyMfa: async (code: string, mode: 'totp' | 'backup' = 'totp') => {
+        const { data, error } = await api.profile.security.mfa.verify.post({ code, mode });
         if (error) throwApiError(error);
         return data!;
     },
 
-    getMySessions: async () => {
-        const { data, error } = await api.profile.sessions.get();
-        if (error) throwApiError(error);
+    getMySessions: async (signal?: AbortSignal) => {
+        const { data, error } = await api.profile.sessions.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data!;
     },
 

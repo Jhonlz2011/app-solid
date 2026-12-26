@@ -23,7 +23,7 @@ import { saasRoutes } from './modules/saas';
 
 // Plugins
 import { rateLimit } from './plugins/rate-limit';
-import { ssePlugin, initSSERedisAdapter } from './core/sse';
+import { ssePlugin, initSSERedisAdapter, closeAllSseClients } from './core/sse';
 import { errorHandlerPlugin } from './plugins/error-handler';
 
 // Services, Config & Lifecycle
@@ -201,6 +201,7 @@ if (import.meta.main) {
     shuttingDown = true;
     console.log(`\n⏳ Recibido ${signal}, cerrando servidor ordenadamente...`);
     stopAuditWorker();
+    closeAllSseClients();
     await Promise.allSettled([
       app.stop(),
       disconnectRedis(),

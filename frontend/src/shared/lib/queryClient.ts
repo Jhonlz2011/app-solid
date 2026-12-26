@@ -16,17 +16,72 @@ export const getTenantCacheKey = (): string => {
 };
 
 // Configurar persister con IndexedDB para usar con PersistQueryClientProvider (Aislado por tenant)
-export const persister = {
-  persistClient: async (client: any) => {
+// Trailing throttle (1500ms) evita serializar todo el cache en cada mutación individual.
+const PERSIST_THROTTLE_MS = 1500;
+let pendingPersistClient: unknown = null;
+let hasPendingPersist = false;
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function flushPersistClient(): Promise<void> {
+  if (persistTimer !== null) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!hasPendingPersist) return;
+  const snapshot = pendingPersistClient;
+  pendingPersistClient = null;
+  hasPendingPersist = false;
+
+  try {
     // Strip proxies, symbols or non-serializable objects (like Eden Treaty responses)
     // before passing to IDB, which relies on structuredClone and throws DataCloneError otherwise.
-    const cleanClient = JSON.parse(JSON.stringify(client));
+    const cleanClient = JSON.parse(JSON.stringify(snapshot));
     await set(getTenantCacheKey(), cleanClient);
+  } catch (err) {
+    console.warn('[TanStack Query] Failed to persist cache to IndexedDB:', err);
+  }
+}
+
+if (typeof document !== 'undefined') {
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden' && hasPendingPersist) {
+      void flushPersistClient();
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  if (import.meta.hot) {
+    import.meta.hot.dispose(() => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (persistTimer !== null) {
+        clearTimeout(persistTimer);
+        persistTimer = null;
+      }
+      pendingPersistClient = null;
+      hasPendingPersist = false;
+    });
+  }
+}
+
+export const persister = {
+  persistClient: async (client: any) => {
+    pendingPersistClient = client;
+    hasPendingPersist = true;
+    if (persistTimer === null) {
+      persistTimer = setTimeout(() => {
+        void flushPersistClient();
+      }, PERSIST_THROTTLE_MS);
+    }
   },
   restoreClient: async () => {
     return await get(getTenantCacheKey());
   },
   removeClient: async () => {
+    if (persistTimer !== null) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    pendingPersistClient = null;
+    hasPendingPersist = false;
     await del(getTenantCacheKey());
   },
 };

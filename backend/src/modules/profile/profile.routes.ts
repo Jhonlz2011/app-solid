@@ -3,10 +3,14 @@ import { getMe, updateProfile } from './profile.service';
 import { getActiveSessions, revokeSession } from '../auth/session.service';
 import { auth } from '../../config/better-auth';
 import { markMfaStepUp, mfaStepUp } from '../../plugins/mfa-step-up';
+import { createRateLimitGuard } from '../../plugins/rate-limit';
 import { invalidateUserSecurityFlagsCache } from '../../core/cache/auth-cache';
+import { purgeSessionsFromRedis } from '../../core/cache/session-cache';
+import { broadcastToUser } from '../../core/sse';
+import { RealtimeEvents } from '@app/schema/realtime-events';
 import { adminDb } from '../../core/db';
-import { authUsers } from '@app/schema/tables';
-import { eq } from '@app/schema';
+import { authUsers, sessions } from '@app/schema/tables';
+import { and, eq, ne } from '@app/schema';
 import {
   UpdateProfileBodySchema,
   UserSessionResponseSchema,
@@ -28,6 +32,20 @@ function forwardSetCookies(headers: Headers | undefined, set: { headers: Record<
     set.headers['set-cookie'] = setCookies.length === 1 ? setCookies[0] : setCookies;
   }
 }
+
+const mfaVerifyRateLimit = createRateLimitGuard({
+  prefix: 'rate:profile:mfa-verify',
+  max: 5,
+  windowMs: 60 * 1000,
+  message: 'Demasiados intentos de verificación MFA. Espera un minuto antes de reintentar.',
+});
+
+const passwordChangeRateLimit = createRateLimitGuard({
+  prefix: 'rate:profile:password',
+  max: 5,
+  windowMs: 60 * 1000,
+  message: 'Demasiados intentos de cambio de contraseña. Espera un minuto antes de reintentar.',
+});
 
 export const profileRoutes = new Elysia({ prefix: '/profile', tags: ['Profile'] })
   .use(authGuard)
@@ -64,11 +82,18 @@ export const profileRoutes = new Elysia({ prefix: '/profile', tags: ['Profile'] 
     response: SuccessResponseSchema,
   })
   .post('/security/mfa/verify', async ({ body, request, currentSessionId, set }) => {
-    const result = await auth.api.verifyTOTP({
-      headers: request.headers,
-      body: { code: body.code, trustDevice: false },
-      returnHeaders: true,
-    });
+    const trimmedCode = body.code.trim();
+    const result = body.mode === 'backup'
+      ? await auth.api.verifyBackupCode({
+          headers: request.headers,
+          body: { code: trimmedCode, trustDevice: false, disableSession: true },
+          returnHeaders: true,
+        })
+      : await auth.api.verifyTOTP({
+          headers: request.headers,
+          body: { code: trimmedCode, trustDevice: false },
+          returnHeaders: true,
+        });
     forwardSetCookies(result.headers, set);
 
     // Better Auth hooks.after already records markMfaStepUp for rotated sessions;
@@ -78,8 +103,19 @@ export const profileRoutes = new Elysia({ prefix: '/profile', tags: ['Profile'] 
   }, {
     body: MfaVerifyBodySchema,
     response: MfaVerifyResponseSchema,
+    beforeHandle: mfaVerifyRateLimit,
   })
-  .post('/security/password', async ({ body, request, currentUserId, set }) => {
+  .post('/security/password', async ({ body, request, currentUserId, currentSessionId, set }) => {
+    const userIdStr = String(currentUserId);
+    // Snapshot sibling sessions BEFORE Better Auth deletes them in Postgres
+    const siblingSessions = await adminDb
+      .select({ id: sessions.id, token: sessions.token })
+      .from(sessions)
+      .where(and(
+        eq(sessions.userId, userIdStr),
+        ne(sessions.id, currentSessionId),
+      ));
+
     const result = await auth.api.changePassword({
       headers: request.headers,
       body: {
@@ -90,13 +126,28 @@ export const profileRoutes = new Elysia({ prefix: '/profile', tags: ['Profile'] 
       returnHeaders: true,
     });
     forwardSetCookies(result.headers, set);
+
     await adminDb
       .update(authUsers)
       .set({ must_change_password: false, updatedAt: new Date() })
-      .where(eq(authUsers.id, String(currentUserId)));
-    await invalidateUserSecurityFlagsCache(String(currentUserId));
+      .where(eq(authUsers.id, userIdStr));
+
+    await Promise.all([
+      invalidateUserSecurityFlagsCache(userIdStr),
+      siblingSessions.length > 0 ? purgeSessionsFromRedis(userIdStr, siblingSessions) : Promise.resolve(),
+    ]);
+
+    for (const s of siblingSessions) {
+      broadcastToUser(userIdStr, RealtimeEvents.USER.SESSION_REVOKED, {
+        id: userIdStr,
+        sessionId: s.id,
+        reason: 'PASSWORD_CHANGED',
+      });
+    }
+
     return { success: true };
   }, {
     body: ChangePasswordBodySchema,
     response: SuccessResponseSchema,
+    beforeHandle: passwordChangeRateLimit,
   });

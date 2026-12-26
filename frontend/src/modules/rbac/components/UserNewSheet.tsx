@@ -16,6 +16,7 @@ import { PlusIcon } from '@icons/PlusIcon';
 import { useRoles } from '../data/users.queries';
 import { useCreateUser } from '../data/users.mutations';
 import { useTenantSubscription } from '@modules/saas/data/saas.queries';
+import { safeQueryData } from '@shared/utils/query-data';
 import { UserCreateForm, type UserCreateFormState } from './UserCreateForm';
 
 interface UserNewSheetProps {
@@ -180,12 +181,12 @@ const UserNewSheet: Component<UserNewSheetProps> = (props) => {
                 fallback={
                     <UserCreateForm
                         formId="user-create-form"
-                        roles={rolesQuery.data ?? []}
+                        roles={safeQueryData(rolesQuery) ?? []}
                         rolesLoading={rolesQuery.isPending}
                         initialRoleName={initialRoleName()}
                         freeAccountantSeatAvailable={Boolean(
-                            subscriptionQuery.data?.users.hasFreeAccountantSeat
-                            && !subscriptionQuery.data?.users.accountantAssigned
+                            safeQueryData(subscriptionQuery)?.users.hasFreeAccountantSeat
+                            && !safeQueryData(subscriptionQuery)?.users.accountantAssigned
                         )}
                         onSubmit={handleSubmit}
                         isSubmitting={isPending()}

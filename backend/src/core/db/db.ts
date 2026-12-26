@@ -47,7 +47,7 @@ export const listener = postgres(env.DATABASE_URL, {
 // =============================================================================
 
 const adminQueryClient = postgres(env.ADMIN_DATABASE_URL, {
-  max: 3,
+  max: env.ADMIN_DB_POOL_MAX,
   idle_timeout: 20,
   connect_timeout: 10,
   ssl: toPostgresSslOption(env.ADMIN_DATABASE_SSL_MODE),
@@ -78,18 +78,22 @@ const rawDb = drizzle(queryClient, {
 });
 
 /**
- * Injects `set_config` calls into a transaction based on the current tenant context
- * from AsyncLocalStorage. This ensures RLS policies receive the correct company_id.
+ * Injects `set_config` calls into a transaction in a single SQL round-trip
+ * based on the current tenant context from AsyncLocalStorage.
  */
-async function injectTenantConfig(tx: any, store: TenantContext) {
+export async function injectTenantConfig(tx: any, store: TenantContext): Promise<void> {
+  const calls: ReturnType<typeof sql>[] = [];
   if (store.companyId) {
-    await tx.execute(sql`SELECT set_config('app.current_company_id', ${store.companyId.toString()}, true)`);
+    calls.push(sql`set_config('app.current_company_id', ${store.companyId.toString()}, true)`);
   }
   if (store.userId) {
-    await tx.execute(sql`SELECT set_config('app.user_id', ${store.userId.toString()}, true)`);
+    calls.push(sql`set_config('app.user_id', ${store.userId.toString()}, true)`);
   }
   if (store.ipAddress) {
-    await tx.execute(sql`SELECT set_config('app.ip_address', ${store.ipAddress}, true)`);
+    calls.push(sql`set_config('app.ip_address', ${store.ipAddress}, true)`);
+  }
+  if (calls.length > 0) {
+    await tx.execute(sql`SELECT ${sql.join(calls, sql`, `)}`);
   }
 }
 

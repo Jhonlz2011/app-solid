@@ -11,7 +11,7 @@ export function useLocationList(warehouseId?: () => number | undefined) {
         const whId = warehouseId?.();
         return {
             queryKey: whId !== undefined ? locationKeys.listByWarehouse(whId) : locationKeys.list(),
-            queryFn: () => locationsApi.list(whId),
+            queryFn: ({ signal }) => locationsApi.list(whId, signal),
             staleTime: STALE_TIME.LONG,
             gcTime: GC_TIME.DEFAULT,
         };
@@ -29,7 +29,7 @@ export function useLocation(id: () => number | null | undefined) {
         const locationId = id();
         return {
             queryKey: locationKeys.detail(locationId ?? 0),
-            queryFn: () => locationsApi.get(locationId!),
+            queryFn: ({ signal }: { signal: AbortSignal }) => locationsApi.get(locationId!, signal),
             enabled: Boolean(locationId && locationId > 0),
             placeholderData: () => {
                 const list = qc.getQueryData<LocationItem[]>(locationKeys.list());
@@ -47,7 +47,7 @@ export function useLocation(id: () => number | null | undefined) {
 export function useCheckLocationReferences(id: () => number | null | undefined, enabled: () => boolean) {
     return createQuery(() => ({
         queryKey: locationKeys.references(id() ?? 0),
-        queryFn: () => locationsApi.checkReferences(id()!),
+        queryFn: ({ signal }) => locationsApi.checkReferences(id()!, signal),
         enabled: enabled() && Boolean(id()),
         staleTime: 0,
         gcTime: GC_TIME.PREFLIGHT,

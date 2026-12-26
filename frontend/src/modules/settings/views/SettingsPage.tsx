@@ -16,6 +16,7 @@ import { BriefcaseIcon } from '@icons/BriefcaseIcon';
 import { ShieldIcon } from '@icons/ShieldIcon';
 import { TruckIcon } from '@icons/TruckIcon';
 import { LayoutIcon } from '@icons/LayoutIcon';
+import { SparklesIcon } from '@icons/SparklesIcon';
 
 
 // ── Page header icon ──
@@ -51,6 +52,7 @@ const SECTION_GROUPS: SectionGroup[] = [
         sections: [
             { key: 'company', path: '/settings/company', label: 'Datos Generales', icon: BriefcaseIcon, available: true },
             { key: 'fiscal_settings', path: '/settings/fiscal', label: 'Datos Fiscales', icon: ShieldIcon, available: true },
+            { key: 'billing', path: '/settings/billing', label: 'Suscripción y Plan', icon: SparklesIcon, available: true },
             { key: 'vehicles', path: '/settings/vehicles', label: 'Vehículos', icon: TruckIcon, available: true, newAction: '/settings/vehicles/new', newLabel: 'Nuevo Vehículo' },
         ],
     },

@@ -16,15 +16,15 @@ export type UpdateWarehouseBody = WarehouseUpdateType;
 // =============================================================================
 
 export const warehousesApi = {
-    list: async (): Promise<WarehouseItem[]> => {
-        const { data, error } = await api.settings.warehouses.get();
-        if (error) throwApiError(error);
+    list: async (signal?: AbortSignal): Promise<WarehouseItem[]> => {
+        const { data, error } = await api.settings.warehouses.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data || []) as WarehouseItem[];
     },
 
-    get: async (id: number): Promise<WarehouseItem> => {
-        const { data, error } = await api.settings.warehouses({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal): Promise<WarehouseItem> => {
+        const { data, error } = await api.settings.warehouses({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as WarehouseItem;
     },
 

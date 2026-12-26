@@ -12,6 +12,7 @@ import { useBranding } from '@modules/auth/store/branding.store';
 import { authApi } from '@modules/auth/api/auth.api';
 import { invalidateOrgCache, buildHandoffTargetUrl } from '@modules/auth/utils/resolve-routing';
 import { useUserOrganizations, type UserOrganizationItem } from '@modules/auth/data/organizations.queries';
+import { safeQueryData } from '@shared/utils/query-data';
 
 interface SidebarHeaderProps {
     toggleCollapse: () => void;
@@ -26,7 +27,7 @@ export const SidebarHeader: Component<SidebarHeaderProps> = (props) => {
     const [switchingId, setSwitchingId] = createSignal<string | null>(null);
 
     // Derived reactive getters
-    const organizations = () => orgsQuery.data ?? [];
+    const organizations = () => safeQueryData(orgsQuery) ?? [];
     const currentSlug = () => branding.tenant()?.slug || auth.user()?.companySlug || null;
     const currentTradeName = () =>
         branding.tenant()?.tradeName ||

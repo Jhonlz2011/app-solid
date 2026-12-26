@@ -12,6 +12,7 @@ import { buildFilterOptions } from '@shared/utils/facets.utils';
 import { useDataTable } from '@shared/hooks/useDataTable';
 import { useDataTableSSE } from '@shared/hooks/useDataTableSSE';
 import { useAuth } from '@modules/auth/store/auth.store';
+import { safeQueryData } from '@shared/utils/query-data';
 import { RealtimeEvents } from '@app/schema/realtime-events';
 import { getRoleDisplayLabel } from '@app/schema/utils';
 import {
@@ -107,8 +108,8 @@ export function useUsersState() {
     const isRolesTab = () => activeTab() === 'roles';
     const facetsQuery = useUserFacets(tableState.search, columnFiltersMap, isUsersTab);
     const usersQuery = useUsers(usersFilters, isUsersTab);
-    getQueryData = () => (usersQuery.data?.data ?? []) as UserListItemType[];
-    getQueryMeta = () => usersQuery.data?.meta;
+    getQueryData = () => (safeQueryData(usersQuery)?.data ?? []) as UserListItemType[];
+    getQueryMeta = () => safeQueryData(usersQuery)?.meta;
     const rolesQuery = useRoles(isRolesTab);
     const deactivateMutation = useDeactivateUser();
     const restoreMutation = useRestoreUser();
@@ -119,7 +120,7 @@ export function useUsersState() {
 
     // ─── Background Next-Page Prefetch ──────────────────────────
     createEffect(() => {
-        const meta = usersQuery.data?.meta;
+        const meta = safeQueryData(usersQuery)?.meta;
         if (!meta?.hasNextPage) return;
         const current = usersFilters();
         queryClient.prefetchQuery(rbacQueries.list({ ...current, page: (current.page ?? 1) + 1 }));
@@ -138,11 +139,11 @@ export function useUsersState() {
     });
 
     // ─── Derived data ───────────────────────────────────────────
-    const users = (): UserListItemType[] => (usersQuery.data?.data ?? []) as UserListItemType[];
-    const usersMeta = () => usersQuery.data?.meta;
+    const users = (): UserListItemType[] => (safeQueryData(usersQuery)?.data ?? []) as UserListItemType[];
+    const usersMeta = () => safeQueryData(usersQuery)?.meta;
     const totalUsers = () => usersMeta()?.total ?? 0;
 
-    const roles = () => rolesQuery.data ?? [];
+    const roles = () => safeQueryData(rolesQuery) ?? [];
     const filteredRoles = createMemo(() => {
         const term = rolesSearch().toLowerCase();
         if (!term) return roles();
@@ -238,10 +239,10 @@ export function useUsersState() {
     };
 
     // ─── Filter options ─────────────────────────────────────────
-    const isActiveOptions = createMemo(() => buildFilterOptions(facetsQuery.data, 'isActive', MEMBERSHIP_STATUS_LABELS));
+    const isActiveOptions = createMemo(() => buildFilterOptions(safeQueryData(facetsQuery), 'isActive', MEMBERSHIP_STATUS_LABELS));
 
     const rolesOptions = createMemo(() => {
-        const facets = facetsQuery.data?.roles ?? [];
+        const facets = safeQueryData(facetsQuery)?.roles ?? [];
         const activeMap = new Map<string, { label: string; value: string; count: number }>();
         for (const name of rolesFilter()) {
             activeMap.set(name, { label: getRoleDisplayLabel(name), value: name, count: 0 });

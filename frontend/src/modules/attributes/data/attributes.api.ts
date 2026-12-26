@@ -11,15 +11,15 @@ export type { AttributeItem, AttributeDetail, AttributeReferences };
 // =============================================================================
 
 export const attributesApi = {
-    list: async (): Promise<AttributeItem[]> => {
-        const { data, error } = await api.attributes.get();
-        if (error) throwApiError(error);
+    list: async (signal?: AbortSignal): Promise<AttributeItem[]> => {
+        const { data, error } = await api.attributes.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data as AttributeItem[]) || [];
     },
 
-    get: async (id: number): Promise<AttributeDetail> => {
-        const { data, error } = await api.attributes({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal): Promise<AttributeDetail> => {
+        const { data, error } = await api.attributes({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as AttributeDetail;
     },
 
@@ -51,9 +51,9 @@ export const attributesApi = {
         return data as AttributeItem;
     },
 
-    checkReferences: async (id: number): Promise<AttributeReferences> => {
-        const { data, error } = await api.attributes({ id }).references.get();
-        if (error) throwApiError(error);
+    checkReferences: async (id: number, signal?: AbortSignal): Promise<AttributeReferences> => {
+        const { data, error } = await api.attributes({ id }).references.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as AttributeReferences;
     },
 

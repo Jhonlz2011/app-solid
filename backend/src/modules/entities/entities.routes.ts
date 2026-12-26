@@ -34,6 +34,7 @@ import { getAddresses, getContacts, listDepartments, listJobTitles, lookupEntity
  */
 export const entityRoutes = new Elysia({ prefix: '/entities', tags: ['Entities'] })
     .use(tenantGuard)
+    .use(rbac)
     .get(
         '/',
         ({ query, currentCompanyId }) => {
@@ -53,6 +54,18 @@ export const entityRoutes = new Elysia({ prefix: '/entities', tags: ['Entities']
         },
         {
             query: EntityPickerQuerySchema,
+            permission: [
+                'clients.read',
+                'suppliers.read',
+                'employees.read',
+                'users.read',
+                'tool_loans.read',
+                'invoices.read',
+                'orders.read',
+                'pos_sell.read',
+                'visits.read',
+                'budgets.read',
+            ],
         }
     )
     .get('/lookup/:taxId', async ({ params, currentCompanyId }) => {
@@ -60,11 +73,13 @@ export const entityRoutes = new Elysia({ prefix: '/entities', tags: ['Entities']
     }, {
         params: t.Object({ taxId: t.String() }),
         response: EntityLookupResponseSchema,
+        permission: ['clients.read', 'clients.create', 'suppliers.read', 'suppliers.create', 'employees.read', 'employees.create'],
     })
     .get('/departments', ({ currentCompanyId }) => {
         return listDepartments(currentCompanyId);
     }, {
         response: t.Array(DepartmentResponseSchema),
+        permission: ['employees.read', 'employees.create', 'employees.update'],
     })
     .post('/departments', async ({ body, set, currentCompanyId }) => {
         const dept = await createDepartment(body as DepartmentType, currentCompanyId);
@@ -73,6 +88,7 @@ export const entityRoutes = new Elysia({ prefix: '/entities', tags: ['Entities']
     }, {
         body: DepartmentBodySchema,
         response: DepartmentResponseSchema,
+        permission: ['employees.create', 'employees.update'],
     })
     .get('/job-titles', ({ currentCompanyId, query }) => {
         const deptId = query.departmentId ? Number(query.departmentId) : undefined;
@@ -80,6 +96,7 @@ export const entityRoutes = new Elysia({ prefix: '/entities', tags: ['Entities']
     }, {
         query: t.Object({ departmentId: t.Optional(t.Numeric()) }),
         response: t.Array(JobTitleResponseSchema),
+        permission: ['employees.read', 'employees.create', 'employees.update'],
     })
     .post('/job-titles', async ({ body, set, currentCompanyId }) => {
         const job = await createJobTitle(body as JobTitleType, currentCompanyId);
@@ -88,6 +105,7 @@ export const entityRoutes = new Elysia({ prefix: '/entities', tags: ['Entities']
     }, {
         body: JobTitleBodySchema,
         response: JobTitleResponseSchema,
+        permission: ['employees.create', 'employees.update'],
     });
 
 /**

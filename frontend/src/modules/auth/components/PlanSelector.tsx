@@ -1,11 +1,13 @@
-import { Component, createSignal, createResource, For, Show, createMemo, onMount } from 'solid-js';
+import { Component, createSignal, createEffect, For, Show, createMemo, onMount } from 'solid-js';
 import { useSearch } from '@tanstack/solid-router';
-import { api } from '@shared/lib/eden';
+import { useSaasPlans } from '@modules/saas/data/saas.queries';
+import { safeQueryData } from '@shared/utils/query-data';
 import { SAAS_PLAN_IDS, type SaasPlanId } from '@app/schema/enums';
 
 export interface PlanSelectorProps {
     selectedPlanId: SaasPlanId;
     onPlanChange: (planId: SaasPlanId) => void;
+    currentPlanId?: string;
 }
 
 export interface PlanSummaryInfo {
@@ -240,31 +242,9 @@ function groupApiPlans(plans: ApiPlan[]): GroupedPlan[] {
         .sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
-// ─── Module-level cached fetcher via Eden (single request shared across steps) ────────
+// ─── Synchronous summary cache hydrated from TanStack Query ──────────────────
 
 let cachedPlans: GroupedPlan[] = FALLBACK_PLANS;
-let plansPromise: Promise<GroupedPlan[]> | null = null;
-
-function fetchPlans(): Promise<GroupedPlan[]> {
-    if (plansPromise) return plansPromise;
-
-    const request = api.saas.plans.get()
-        .then(({ data, error }) => {
-            if (error || !Array.isArray(data) || !data.length) {
-                plansPromise = null;
-                return cachedPlans;
-            }
-            cachedPlans = groupApiPlans(data as unknown as ApiPlan[]);
-            return cachedPlans;
-        })
-        .catch(() => {
-            plansPromise = null;
-            return cachedPlans;
-        });
-
-    plansPromise = request;
-    return request;
-}
 
 export function resolvePlanSummary(planId: SaasPlanId): PlanSummaryInfo {
     const base = resolveBaseKey(planId);
@@ -286,7 +266,22 @@ export const PlanSelector: Component<PlanSelectorProps> = (props) => {
     const search = useSearch({ strict: false });
     const urlPlanParam = () => (search() as any)?.plan as string | undefined;
 
-    const [plans] = createResource(fetchPlans);
+    const plansQuery = useSaasPlans();
+
+    const resolvedPlans = createMemo<GroupedPlan[]>(() => {
+        const data = safeQueryData(plansQuery);
+        if (Array.isArray(data) && data.length > 0) {
+            return groupApiPlans(data as unknown as ApiPlan[]);
+        }
+        return cachedPlans;
+    });
+
+    createEffect(() => {
+        const data = safeQueryData(plansQuery);
+        if (Array.isArray(data) && data.length > 0) {
+            cachedPlans = groupApiPlans(data as unknown as ApiPlan[]);
+        }
+    });
 
     const initialParam = urlPlanParam() || props.selectedPlanId;
     const [billingInterval, setBillingInterval] = createSignal<'monthly' | 'yearly'>(
@@ -301,8 +296,6 @@ export const PlanSelector: Component<PlanSelectorProps> = (props) => {
             props.onPlanChange(param as SaasPlanId);
         }
     });
-
-    const resolvedPlans = () => plans() || cachedPlans;
 
     const handleSelectPlan = (plan: GroupedPlan) => {
         if (plan.baseKey === 'free') {
@@ -388,6 +381,11 @@ export const PlanSelector: Component<PlanSelectorProps> = (props) => {
                 <For each={resolvedPlans()}>
                     {(plan) => {
                         const selected = () => isSelected(plan);
+                        const isCurrent = () => {
+                            if (!props.currentPlanId) return false;
+                            if (plan.baseKey === 'free') return props.currentPlanId === 'free';
+                            return props.currentPlanId === plan.monthlyPlanId || props.currentPlanId === plan.yearlyPlanId;
+                        };
                         const isYearly = () => billingInterval() === 'yearly';
                         const price = () => (isYearly() ? plan.yearlyPrice : plan.monthlyPrice);
                         const periodLabel = () =>
@@ -414,8 +412,13 @@ export const PlanSelector: Component<PlanSelectorProps> = (props) => {
                                             : 'border-border bg-card-alt/30 hover:border-border-strong hover:bg-card-alt/60'
                                 }`}
                             >
-                                {/* Popular badge */}
-                                <Show when={plan.isPopular}>
+                                {/* Popular / Current badge */}
+                                <Show when={isCurrent()}>
+                                    <span class="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-success text-white dark:text-slate-950 shadow-sm">
+                                        Plan actual
+                                    </span>
+                                </Show>
+                                <Show when={!isCurrent() && plan.isPopular}>
                                     <span class="absolute -top-3 left-1/2 -translate-x-1/2 whitespace-nowrap px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-primary text-white dark:text-slate-950 shadow-sm">
                                         Más popular
                                     </span>
@@ -501,7 +504,9 @@ export const PlanSelector: Component<PlanSelectorProps> = (props) => {
                                                 : 'bg-surface/80 text-muted border border-border group-hover:text-heading group-hover:border-border-strong'
                                         }`}
                                     >
-                                        {selected() ? 'Plan seleccionado' : 'Elegir plan'}
+                                        {isCurrent()
+                                            ? (selected() ? 'Plan actual' : 'Plan actual')
+                                            : (selected() ? 'Plan seleccionado' : 'Elegir plan')}
                                     </span>
                                 </div>
                             </button>

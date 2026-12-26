@@ -3,9 +3,9 @@ import { throwApiError } from '@shared/utils/api-errors';
 import type { MenuItemResponseType, MenuItemUpdateType, MenuItemReorderItemType } from '@app/schema/backend';
 
 export const menuApi = {
-    list: async (): Promise<MenuItemResponseType[]> => {
-        const { data, error } = await api.modules.items.get();
-        if (error) throwApiError(error);
+    list: async (signal?: AbortSignal): Promise<MenuItemResponseType[]> => {
+        const { data, error } = await api.modules.items.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data ?? []) as MenuItemResponseType[];
     },
 

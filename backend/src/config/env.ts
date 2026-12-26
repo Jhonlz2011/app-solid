@@ -13,11 +13,22 @@ const microsoftClientSecret = (process.env.MICROSOFT_CLIENT_SECRET || '').trim()
 const microsoftTenantId = (process.env.MICROSOFT_TENANT_ID || 'common').trim();
 const VALID_MICROSOFT_TENANT_RE = /^(common|organizations|consumers|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 
+const internalSpaSecret = (process.env.INTERNAL_SPA_SECRET || '').trim();
+
+const parsedAdminPoolMax = Number.parseInt(process.env.ADMIN_DB_POOL_MAX || '12', 10);
+const adminDbPoolMax = Number.isFinite(parsedAdminPoolMax) && parsedAdminPoolMax >= 1 ? parsedAdminPoolMax : 12;
+
 if (!process.env.DATABASE_URL || !process.env.FRONTEND_URL || !process.env.REF_DATABASE_URL) {
   throw new Error('Variables de entorno requeridas no encontradas (DATABASE_URL, FRONTEND_URL, REF_DATABASE_URL)');
 }
 
 if (isProduction) {
+  if (!process.env.ADMIN_DATABASE_URL) {
+    console.warn('⚠️ ADMIN_DATABASE_URL no está configurada en producción; se reutilizará DATABASE_URL para el pool administrativo.');
+  }
+  if (!internalSpaSecret) {
+    console.warn('⚠️ INTERNAL_SPA_SECRET no está configurada en producción; /_internal/spa validará solo X-Internal-Spa.');
+  }
   if (!process.env.BETTER_AUTH_SECRET || process.env.BETTER_AUTH_SECRET.length < 32) {
     throw new Error('BETTER_AUTH_SECRET debe existir y tener al menos 32 caracteres en producción');
   }
@@ -43,10 +54,12 @@ export const env = {
   // Keep a separate pool for global workers. Production validates that this
   // URL is explicitly configured instead of silently connecting to localhost.
   ADMIN_DATABASE_URL: process.env.ADMIN_DATABASE_URL || process.env.DATABASE_URL,
+  ADMIN_DB_POOL_MAX: adminDbPoolMax,
   REF_DATABASE_URL: process.env.REF_DATABASE_URL,
   FRONTEND_URL: process.env.FRONTEND_URL,
   FRONTEND_INTERNAL_URL: process.env.FRONTEND_INTERNAL_URL || '',
   API_PUBLIC_URL: process.env.API_PUBLIC_URL || '',
+  INTERNAL_SPA_SECRET: internalSpaSecret,
   PORT: process.env.PORT ? parseInt(process.env.PORT) : 3000,
   NODE_ENV: nodeEnv as 'development' | 'production' | 'test',
   BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET || 'zelys-erp-better-auth-secret-key-development-mode-2026',

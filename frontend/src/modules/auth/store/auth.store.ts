@@ -322,6 +322,11 @@ export const actions = {
                 setState('status', 'authenticated');
             });
 
+            // Reconnect SSE so it subscribes to the new company's room
+            disconnect();
+            enableReconnect();
+            connect(currentSessionId);
+
             // Sync branding
             if (user.companySlug) {
                 brandingActions.loadBrandingForSlug(user.companySlug);
@@ -333,9 +338,10 @@ export const actions = {
                 moduleActions.setModules(profile.modules, user);
             }
 
-            // Invalidate TanStack Router route loaders so active views re-fetch under the new tenant
+            // Invalidate TanStack Router route loaders & guard cache so active views re-fetch under the new tenant
             try {
-                const { router } = await import('@/router');
+                const { router, resetRouterGuardCache } = await import('@/router');
+                resetRouterGuardCache();
                 router.invalidate();
             } catch {}
 
@@ -390,9 +396,10 @@ export const actions = {
             moduleActions.clearModules();
         } catch {}
 
-        // 4. Invalidate router route match caches
+        // 4. Invalidate router route match caches & guard memoization
         try {
-            const { router } = await import('@/router');
+            const { router, resetRouterGuardCache } = await import('@/router');
+            resetRouterGuardCache();
             router.invalidate();
         } catch {}
 
@@ -448,8 +455,14 @@ export const actions = {
                         invalidateOrgCache();
                     }
                 }
-                // Cookie goes automatically via credentials: 'include'
-                const userData = await profileApi.getMe();
+                // Parallelize profile & org list so post-auth guards hit RAM cache in 0ms
+                const [userData, orgListRes] = await Promise.all([
+                    profileApi.getMe(),
+                    authClient.organization.list().catch(() => null),
+                ]);
+                if (Array.isArray(orgListRes?.data)) {
+                    primeOrgCache(orgListRes.data as BetterAuthOrg[]);
+                }
                 currentSessionId = userData.sessionId ?? null;
                 batch(() => {
                     setState('user', userData as ProfileType);
@@ -530,17 +543,41 @@ export const actions = {
         // Initialize centralized cross-tab broadcast channel before registering handlers
         broadcast.init();
 
-        // Storage event (other tab logged out)
-        window.addEventListener('storage', (e: StorageEvent) => {
-            if (e.key === SESSION_FLAG_KEY) {
-                const newValue = e.newValue === 'true';
-                if (!newValue) {
-                    // Only set status — don't clear user (causes sidebar flash).
-                    // The full-page reload below will reset all in-memory stores anyway.
-                    setState('status', 'unauthenticated');
-                    disconnect();
+        // Single deduplicated remote-logout handler shared by storage & BroadcastChannel
+        let handlingRemoteLogout = false;
+        const handleRemoteLogout = async () => {
+            if (handlingRemoteLogout) return;
+            handlingRemoteLogout = true;
+            try {
+                currentSessionId = null;
+                currentActiveOrgId = null;
+                invalidateOrgCache();
+                setSessionFlag(false);
+                // Only set status — don't clear user (causes sidebar flash).
+                // The full-page reload below will reset all in-memory stores anyway.
+                setState('status', 'unauthenticated');
+                disconnect();
+                try {
+                    const { resetRouterGuardCache } = await import('@/router');
+                    resetRouterGuardCache();
+                } catch {}
+                try {
+                    const { queryClient, persister } = await import('@shared/lib/queryClient');
+                    queryClient.clear();
+                    await persister.removeClient();
+                } catch {}
+                if (!window.location.pathname.startsWith('/login')) {
                     window.location.href = '/login';
                 }
+            } finally {
+                handlingRemoteLogout = false;
+            }
+        };
+
+        // Storage event (other tab logged out)
+        window.addEventListener('storage', (e: StorageEvent) => {
+            if (e.key === SESSION_FLAG_KEY && e.newValue !== 'true') {
+                void handleRemoteLogout();
             }
         });
 
@@ -564,8 +601,32 @@ export const actions = {
             const { userId } = (e as CustomEvent).detail ?? {};
             if (!state.user || String(state.user.id) !== String(userId)) return;
             if (import.meta.env.DEV) console.log('[Auth] RBAC permissions updated. Refreshing store...');
-            actions.refreshSession();
+            void actions.refreshSession().then(async () => {
+                try {
+                    const { router, resetRouterGuardCache } = await import('@/router');
+                    resetRouterGuardCache();
+                    await router.invalidate();
+                } catch {}
+            });
         });
+
+        // Real-time SaaS subscription update (SSE + cross-tab BroadcastChannel)
+        const handleSubscriptionUpdated = () => {
+            if (!state.user) return;
+            void actions.refreshSession().then(async () => {
+                try {
+                    const { queryClient } = await import('@shared/lib/queryClient');
+                    await queryClient.invalidateQueries({ queryKey: ['saas', 'subscription'] });
+                } catch {}
+                try {
+                    const { router, resetRouterGuardCache } = await import('@/router');
+                    resetRouterGuardCache();
+                    await router.invalidate();
+                } catch {}
+            });
+        };
+        window.addEventListener('company:subscription_updated', handleSubscriptionUpdated);
+        broadcast.on(BroadcastEvents.SUBSCRIPTION_UPDATED, handleSubscriptionUpdated);
 
         // WS: real-time email verification from another device
         window.addEventListener('user:email_verified', (e: Event) => {
@@ -577,24 +638,7 @@ export const actions = {
 
         // Cross-tab sync via centralized broadcast store (P0-4: replaces separate auth_sync BroadcastChannel)
         broadcast.on(BroadcastEvents.AUTH_LOGOUT, () => {
-            currentSessionId = null;
-            currentActiveOrgId = null;
-            invalidateOrgCache();
-            setSessionFlag(false);
-            // Only set status — don't clear user (causes sidebar flash).
-            // The full-page reload below will reset all in-memory stores anyway.
-            setState('status', 'unauthenticated');
-            disconnect();
-            import('@shared/lib/queryClient')
-                .then(({ queryClient, persister }) => {
-                    queryClient.clear();
-                    return persister.removeClient();
-                })
-                .catch(() => {});
-            // Navigate if still on a protected page
-            if (!window.location.pathname.startsWith('/login')) {
-                window.location.href = '/login';
-            }
+            void handleRemoteLogout();
         });
 
         broadcast.on(BroadcastEvents.AUTH_LOGIN, async (data) => {

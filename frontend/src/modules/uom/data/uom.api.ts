@@ -6,15 +6,15 @@ import type { UomItem, UomReferencesResponseType, UomBodyType, UomUpdateType } f
 export type { UomItem, UomReferencesResponseType, UomBodyType, UomUpdateType };
 
 export const uomApi = {
-    list: async (): Promise<UomItem[]> => {
-        const { data, error } = await api.uom.get();
-        if (error) throwApiError(error);
+    list: async (signal?: AbortSignal): Promise<UomItem[]> => {
+        const { data, error } = await api.uom.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data as UomItem[]) || [];
     },
 
-    get: async (id: number): Promise<UomItem> => {
-        const { data, error } = await api.uom({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal): Promise<UomItem> => {
+        const { data, error } = await api.uom({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as UomItem;
     },
 
@@ -45,9 +45,9 @@ export const uomApi = {
     },
 
     /** Check references before hard delete */
-    checkReferences: async (id: number): Promise<UomReferencesResponseType> => {
-        const { data, error } = await api.uom({ id }).references.get();
-        if (error) throwApiError(error);
+    checkReferences: async (id: number, signal?: AbortSignal): Promise<UomReferencesResponseType> => {
+        const { data, error } = await api.uom({ id }).references.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data! as UomReferencesResponseType;
     },
 

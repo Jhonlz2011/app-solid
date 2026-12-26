@@ -1,5 +1,5 @@
 import { and, desc, eq, ilike, or, sql, inArray, type AnyColumn, type SQL } from '@app/schema';
-import { db } from '../../core/db';
+import { db, withTenantContext } from '../../core/db';
 import { products, productVariants, categories, brands, uom } from '@app/schema/tables';
 import { DomainError } from '../../core/errors';
 import { cacheService } from '../../core/cache';
@@ -118,56 +118,58 @@ export function buildWhereConditions(opts: FilterBuildOptions): SQL[] {
 
 export async function fetchProductRows(ids: number[], companyId: number) {
     if (ids.length === 0) return [];
-    return db
-        .select({
-            id: products.id,
-            product_type: products.product_type,
-            product_subtype: products.product_subtype,
-            title: products.title,
-            name: products.title, // alias for backwards compatibility
-            handle: products.handle,
-            slug: products.handle, // alias for backwards compatibility
-            description: products.description,
-            default_unit_price: products.default_unit_price,
-            default_base_price: products.default_unit_price, // alias
-            attributes: products.attributes,
-            options: products.options,
-            has_variants: products.has_variants,
-            uom_inventory_id: products.uom_inventory_id,
-            uom_code: uom.code,
-            uom_name: uom.name,
-            has_dimensional_tracking: products.has_dimensional_tracking,
-            is_active: products.is_active,
-            created_at: products.created_at,
-            iva_rate_code: products.iva_rate_code,
-            min_stock_alert: products.min_stock_alert,
-            image_urls: products.image_urls,
-            // Joined fields
-            category_name: categories.name,
-            category_id: products.category_id,
-            brand_name: brands.name,
-            brand_id: products.brand_id,
-            // Default variant SKU for table display
-            default_sku: sql<string | null>`(
-                SELECT pv.sku FROM product_variants pv
-                WHERE pv.product_id = ${products.id} AND pv.is_default = true
-                LIMIT 1
-            )`,
-            default_variant_id: sql<number | null>`(
-                SELECT pv.id FROM product_variants pv
-                WHERE pv.product_id = ${products.id} AND pv.is_default = true
-                LIMIT 1
-            )`.mapWith(Number),
-            variant_count: sql<number>`(
-                SELECT count(*) FROM product_variants pv
-                WHERE pv.product_id = ${products.id} AND pv.is_active = true
-            )`.mapWith(Number),
-        })
-        .from(products)
-        .leftJoin(categories, eq(products.category_id, categories.id))
-        .leftJoin(brands, eq(products.brand_id, brands.id))
-        .leftJoin(uom, eq(products.uom_inventory_id, uom.id))
-        .where(and(eq(products.company_id, companyId), inArray(products.id, ids)));
+    return withTenantContext({ companyId }, async (tx) => {
+        return tx
+            .select({
+                id: products.id,
+                product_type: products.product_type,
+                product_subtype: products.product_subtype,
+                title: products.title,
+                name: products.title, // alias for backwards compatibility
+                handle: products.handle,
+                slug: products.handle, // alias for backwards compatibility
+                description: products.description,
+                default_unit_price: products.default_unit_price,
+                default_base_price: products.default_unit_price, // alias
+                attributes: products.attributes,
+                options: products.options,
+                has_variants: products.has_variants,
+                uom_inventory_id: products.uom_inventory_id,
+                uom_code: uom.code,
+                uom_name: uom.name,
+                has_dimensional_tracking: products.has_dimensional_tracking,
+                is_active: products.is_active,
+                created_at: products.created_at,
+                iva_rate_code: products.iva_rate_code,
+                min_stock_alert: products.min_stock_alert,
+                image_urls: products.image_urls,
+                // Joined fields
+                category_name: categories.name,
+                category_id: products.category_id,
+                brand_name: brands.name,
+                brand_id: products.brand_id,
+                // Default variant SKU for table display
+                default_sku: sql<string | null>`(
+                    SELECT pv.sku FROM product_variants pv
+                    WHERE pv.product_id = ${products.id} AND pv.is_default = true
+                    LIMIT 1
+                )`,
+                default_variant_id: sql<number | null>`(
+                    SELECT pv.id FROM product_variants pv
+                    WHERE pv.product_id = ${products.id} AND pv.is_default = true
+                    LIMIT 1
+                )`.mapWith(Number),
+                variant_count: sql<number>`(
+                    SELECT count(*) FROM product_variants pv
+                    WHERE pv.product_id = ${products.id} AND pv.is_active = true
+                )`.mapWith(Number),
+            })
+            .from(products)
+            .leftJoin(categories, eq(products.category_id, categories.id))
+            .leftJoin(brands, eq(products.brand_id, brands.id))
+            .leftJoin(uom, eq(products.uom_inventory_id, uom.id))
+            .where(and(eq(products.company_id, companyId), inArray(products.id, ids)));
+    });
 }
 
 export const productPaginator = new CursorPaginator<typeof products, ProductColumnFilters>({
@@ -243,22 +245,24 @@ export async function getProduct(id: number, companyId: number) {
     const cacheKey = `products:c${companyId}:${id}`;
 
     return cacheService.getOrSet(cacheKey, async () => {
-        const product = await db.query.products.findFirst({
-            where: and(eq(products.id, id), eq(products.company_id, companyId)),
-            with: {
-                category: true,
-                brand: true,
-                variants: true,
-                uomConversions: true,
-                components: {
-                    with: { componentProduct: true },
-                },
-            }
+        return withTenantContext({ companyId }, async (tx) => {
+            const product = await tx.query.products.findFirst({
+                where: and(eq(products.id, id), eq(products.company_id, companyId)),
+                with: {
+                    category: true,
+                    brand: true,
+                    variants: true,
+                    uomConversions: true,
+                    components: {
+                        with: { componentProduct: true },
+                    },
+                }
+            });
+
+            if (!product) throw new DomainError('Producto no encontrado', 404);
+
+            return product;
         });
-
-        if (!product) throw new DomainError('Producto no encontrado', 404);
-
-        return product;
     }, 600);
 }
 
@@ -269,79 +273,81 @@ export async function getProduct(id: number, companyId: number) {
 export async function checkProductReferences(productId: number, companyId: number): Promise<ProductReferences> {
     const cacheKey = `products:c${companyId}:refs:${productId}`;
     return cacheService.getOrSet(cacheKey, async () => {
-        const [refs] = await db
-            .select({
-                inventoryStock: sql<number>`(
-                    SELECT count(*) FROM inventory_stock ist
-                    JOIN product_variants pv ON ist.variant_id = pv.id
-                    WHERE pv.product_id = ${productId} AND ist.company_id = ${companyId}
-                )`.mapWith(Number),
-                inventoryMovements: sql<number>`(
-                    SELECT count(*) FROM inventory_movements im
-                    JOIN product_variants pv ON im.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                inventoryDimensionalItems: sql<number>`(
-                    SELECT count(*) FROM inventory_dimensional_items idi
-                    JOIN product_variants pv ON idi.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                purchaseOrderItems: sql<number>`(
-                    SELECT count(*) FROM purchase_order_items poi
-                    JOIN product_variants pv ON poi.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                invoiceItems: sql<number>`(
-                    SELECT count(*) FROM invoice_items ii
-                    JOIN product_variants pv ON ii.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                workOrderItems: sql<number>`(SELECT count(*) FROM work_order_items WHERE product_id = ${productId})`.mapWith(Number),
-                manufacturingOrders: sql<number>`(
-                    SELECT count(*) FROM manufacturing_orders mo
-                    JOIN product_variants pv ON mo.output_variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                manufacturingOrderInputs: sql<number>`(
-                    SELECT count(*) FROM manufacturing_order_inputs moi
-                    JOIN product_variants pv ON moi.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                manufacturingLog: sql<number>`(
-                    SELECT count(*) FROM manufacturing_log ml
-                    JOIN product_variants pv ON ml.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                supplierProducts: sql<number>`(
-                    SELECT count(*) FROM supplier_products sp
-                    JOIN product_variants pv ON sp.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                goodsReceiptItems: sql<number>`(
-                    SELECT count(*) FROM goods_receipt_items gri
-                    JOIN product_variants pv ON gri.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                materialRequestItems: sql<number>`(
-                    SELECT count(*) FROM material_request_items mri
-                    JOIN product_variants pv ON mri.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                materialRequestDispatches: sql<number>`(
-                    SELECT count(*) FROM material_request_dispatches mrd
-                    JOIN product_variants pv ON mrd.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-                requestReturnItems: sql<number>`(
-                    SELECT count(*) FROM request_return_items rri
-                    JOIN product_variants pv ON rri.variant_id = pv.id
-                    WHERE pv.product_id = ${productId}
-                )`.mapWith(Number),
-            })
-            .from(sql`(SELECT 1) as dummy`);
+        return withTenantContext({ companyId }, async (tx) => {
+            const [refs] = await tx
+                .select({
+                    inventoryStock: sql<number>`(
+                        SELECT count(*) FROM inventory_stock ist
+                        JOIN product_variants pv ON ist.variant_id = pv.id
+                        WHERE pv.product_id = ${productId} AND ist.company_id = ${companyId}
+                    )`.mapWith(Number),
+                    inventoryMovements: sql<number>`(
+                        SELECT count(*) FROM inventory_movements im
+                        JOIN product_variants pv ON im.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    inventoryDimensionalItems: sql<number>`(
+                        SELECT count(*) FROM inventory_dimensional_items idi
+                        JOIN product_variants pv ON idi.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    purchaseOrderItems: sql<number>`(
+                        SELECT count(*) FROM purchase_order_items poi
+                        JOIN product_variants pv ON poi.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    invoiceItems: sql<number>`(
+                        SELECT count(*) FROM invoice_items ii
+                        JOIN product_variants pv ON ii.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    workOrderItems: sql<number>`(SELECT count(*) FROM work_order_items WHERE product_id = ${productId})`.mapWith(Number),
+                    manufacturingOrders: sql<number>`(
+                        SELECT count(*) FROM manufacturing_orders mo
+                        JOIN product_variants pv ON mo.output_variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    manufacturingOrderInputs: sql<number>`(
+                        SELECT count(*) FROM manufacturing_order_inputs moi
+                        JOIN product_variants pv ON moi.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    manufacturingLog: sql<number>`(
+                        SELECT count(*) FROM manufacturing_log ml
+                        JOIN product_variants pv ON ml.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    supplierProducts: sql<number>`(
+                        SELECT count(*) FROM supplier_products sp
+                        JOIN product_variants pv ON sp.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    goodsReceiptItems: sql<number>`(
+                        SELECT count(*) FROM goods_receipt_items gri
+                        JOIN product_variants pv ON gri.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    materialRequestItems: sql<number>`(
+                        SELECT count(*) FROM material_request_items mri
+                        JOIN product_variants pv ON mri.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    materialRequestDispatches: sql<number>`(
+                        SELECT count(*) FROM material_request_dispatches mrd
+                        JOIN product_variants pv ON mrd.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                    requestReturnItems: sql<number>`(
+                        SELECT count(*) FROM request_return_items rri
+                        JOIN product_variants pv ON rri.variant_id = pv.id
+                        WHERE pv.product_id = ${productId}
+                    )`.mapWith(Number),
+                })
+                .from(sql`(SELECT 1) as dummy`);
 
-        const total = Object.values(refs).reduce((sum, v) => sum + (typeof v === 'number' ? v : 0), 0);
-        return { ...refs, total, canDelete: total === 0 };
+            const total = Object.values(refs).reduce((sum, v) => sum + (typeof v === 'number' ? v : 0), 0);
+            return { ...refs, total, canDelete: total === 0 };
+        });
     }, 10);
 }
 
@@ -350,7 +356,7 @@ export async function checkProductReferences(productId: number, companyId: numbe
 // =============================================================================
 
 export async function generateSku(companyId: number, categoryId?: number, brandId?: number): Promise<string> {
-    return db.transaction(async (tx) => {
+    return withTenantContext({ companyId }, async (tx) => {
         let prefix = 'PRD';
 
         if (categoryId) {
@@ -392,14 +398,16 @@ export async function generateSku(companyId: number, categoryId?: number, brandI
 // =============================================================================
 
 export async function getVariantBySkuOrBarcode(code: string, companyId: number) {
-    const [variant] = await db
-        .select()
-        .from(productVariants)
-        .where(and(
-            eq(productVariants.company_id, companyId),
-            or(eq(productVariants.sku, code), eq(productVariants.barcode, code))
-        ))
-        .limit(1);
+    return withTenantContext({ companyId }, async (tx) => {
+        const [variant] = await tx
+            .select()
+            .from(productVariants)
+            .where(and(
+                eq(productVariants.company_id, companyId),
+                or(eq(productVariants.sku, code), eq(productVariants.barcode, code))
+            ))
+            .limit(1);
 
-    return variant ?? null;
+        return variant ?? null;
+    });
 }

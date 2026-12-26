@@ -1,4 +1,4 @@
-import { ParentComponent, createContext, createEffect, createSignal, useContext } from 'solid-js';
+import { ParentComponent, createContext, createEffect, createSignal, onCleanup, useContext } from 'solid-js';
 
 type Theme = 'light' | 'dark';
 
@@ -57,6 +57,33 @@ export const ThemeProvider: ParentComponent = (props) => {
   createEffect(() => {
     applyTheme(theme());
   });
+
+  // Sync theme changes across tabs & follow OS preference when no explicit choice is stored
+  if (typeof window !== 'undefined') {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== THEME_STORAGE_KEY) return;
+      if (e.newValue === 'light' || e.newValue === 'dark') {
+        setThemeSignal(e.newValue);
+      } else {
+        setThemeSignal(getSystemTheme());
+      }
+    };
+
+    const mediaQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const handleMediaChange = (e: MediaQueryListEvent) => {
+      const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (stored !== 'light' && stored !== 'dark') {
+        setThemeSignal(e.matches ? 'dark' : 'light');
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    mediaQuery?.addEventListener('change', handleMediaChange);
+    onCleanup(() => {
+      window.removeEventListener('storage', handleStorage);
+      mediaQuery?.removeEventListener('change', handleMediaChange);
+    });
+  }
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>

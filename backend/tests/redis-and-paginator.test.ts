@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'bun:test';
+import { afterAll, describe, expect, it, spyOn } from 'bun:test';
 import { Elysia } from 'elysia';
 import {
   evalScript,
@@ -16,6 +16,8 @@ import { cacheService } from '../src/core/cache/cache.service';
 import { getSessionsGeoMap, purgeSessionsFromRedis, saveSessionGeo } from '../src/core/cache/session-cache';
 import { rateLimit } from '../src/plugins/rate-limit';
 import { CursorPaginator } from '../src/core/db/paginator';
+import { scrubData } from '../src/modules/audit/audit.service';
+import { RealtimeEvents } from '@app/schema/realtime-events';
 import { products } from '@app/schema/tables';
 
 const TEST_PREFIX = `zelys:test:${Date.now()}:${Bun.randomUUIDv7().slice(-6)}`;
@@ -48,6 +50,98 @@ describe('CursorPaginator cursor encoding & Bun.hash', () => {
     expect(paginator.decodeCursor(uuidCursor)).toEqual({ id: uuid });
 
     expect(paginator.decodeCursor('%%%not-valid-base64%%%')).toBeNull();
+  });
+});
+
+describe('Phase 2 P1 hardening: cacheService single-flight/versioning, scrubData, and SaaS realtime event', () => {
+  it('coalesces concurrent getOrSet calls (single-flight) and caches empty arrays and falsy primitives', async () => {
+    const store = new Map<string, string>();
+    const getSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => store.get(key) ?? null) as typeof redis.get);
+    const setSpy = spyOn(redis, 'set').mockImplementation((async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }) as typeof redis.set);
+
+    try {
+      let fetchCalls = 0;
+      const fetcher = async () => {
+        fetchCalls += 1;
+        await Bun.sleep(20);
+        return [] as string[];
+      };
+
+      const [r1, r2, r3] = await Promise.all([
+        cacheService.getOrSet('sf:empty', fetcher, 60),
+        cacheService.getOrSet('sf:empty', fetcher, 60),
+        cacheService.getOrSet('sf:empty', fetcher, 60),
+      ]);
+
+      expect(r1).toEqual([]);
+      expect(r2).toEqual([]);
+      expect(r3).toEqual([]);
+      expect(fetchCalls).toBe(1);
+      expect(store.get('sf:empty')).toBe('[]');
+
+      // Subsequent read serves cached [] without re-invoking fetcher
+      const r4 = await cacheService.getOrSet('sf:empty', fetcher, 60);
+      expect(r4).toEqual([]);
+      expect(fetchCalls).toBe(1);
+
+      // Falsy primitives (0, false) are also cached
+      await cacheService.set('sf:zero', 0, 60);
+      await cacheService.set('sf:false', false, 60);
+      expect(await cacheService.get<number>('sf:zero')).toBe(0);
+      expect(await cacheService.get<boolean>('sf:false')).toBe(false);
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+    }
+  });
+
+  it('reads and bumps O(1) cache namespace versions via Redis GET/INCR', async () => {
+    let current = 0;
+    const getSpy = spyOn(redis, 'get').mockImplementation((async () => (current > 0 ? String(current) : null)) as typeof redis.get);
+    const incrSpy = spyOn(redis, 'incr').mockImplementation((async () => {
+      current += 1;
+      return current;
+    }) as typeof redis.incr);
+
+    try {
+      expect(await cacheService.getNamespaceVersion('brands:c1')).toBe(0);
+      expect(await cacheService.bumpNamespaceVersion('brands:c1')).toBe(1);
+      expect(await cacheService.getNamespaceVersion('brands:c1')).toBe(1);
+      expect(await cacheService.bumpNamespaceVersion('brands:c1')).toBe(2);
+    } finally {
+      getSpy.mockRestore();
+      incrSpy.mockRestore();
+    }
+  });
+
+  it('recursively scrubs sensitive fields in nested audit payloads and arrays', () => {
+    const scrubbed = scrubData({
+      user: 'alice',
+      password_hash: 'hash-1',
+      nested: {
+        access_token: 'tok-abc',
+        keep: 'visible',
+        items: [
+          { name: 'ok', totp_secret: 'sec-xyz', backup_codes: ['1111'] },
+        ],
+      },
+      refresh_token: 'ref-123',
+    });
+
+    expect(scrubbed).toEqual({
+      user: 'alice',
+      nested: {
+        keep: 'visible',
+        items: [{ name: 'ok' }],
+      },
+    });
+  });
+
+  it('exposes COMPANY.SUBSCRIPTION_UPDATED realtime event', () => {
+    expect(RealtimeEvents.COMPANY.SUBSCRIPTION_UPDATED).toBe('company:subscription_updated');
   });
 });
 

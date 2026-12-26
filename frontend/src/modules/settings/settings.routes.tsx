@@ -14,6 +14,7 @@ import { vehicleKeys } from './data/vehicles.keys';
 
 import { menuApi } from './data/menu.api';
 import { menuKeys } from './data/menu.keys';
+import { saasQueries } from '@modules/saas/data/saas.queries';
 
 // Lazy-loaded views
 const SettingsPage = lazyRouteComponent(() => import('./views/SettingsPage'));
@@ -21,6 +22,7 @@ const WarehouseList = lazyRouteComponent(() => import('./components/warehouses/W
 const BrandingSettings = lazyRouteComponent(() => import('./views/BrandingSettings'));
 const CompanyProfileSettings = lazyRouteComponent(() => import('./views/CompanyProfileSettings'));
 const FiscalSettings = lazyRouteComponent(() => import('./views/FiscalSettings'));
+const BillingSettings = lazyRouteComponent(() => import('./views/BillingSettings'));
 
 export const createSettingsRoutes = (layoutRoute: any) => {
     // ── Parent layout route with sidebar ──
@@ -139,6 +141,18 @@ export const createSettingsRoutes = (layoutRoute: any) => {
         component: FiscalSettings,
     });
 
+    const billingRoute = createRoute({
+        getParentRoute: () => settingsRoute,
+        path: 'billing',
+        loader: async () => {
+            await Promise.all([
+                queryClient.ensureQueryData(saasQueries.subscription()),
+                queryClient.ensureQueryData(saasQueries.plans()),
+            ]);
+        },
+        component: BillingSettings,
+    });
+
     // ── Vehicles ──
     const vehiclesRoute = createRoute({
         getParentRoute: () => settingsRoute,
@@ -226,6 +240,7 @@ export const createSettingsRoutes = (layoutRoute: any) => {
         companyRoute,
         brandingRoute,
         fiscalRoute,
+        billingRoute,
         vehiclesRoute,
         modulesRoute,
     ]);

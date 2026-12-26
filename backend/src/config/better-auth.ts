@@ -10,6 +10,7 @@ import { redis, getDel, setNxEx, evalScript } from '../core/cache/redis';
 import { purgeSessionsFromRedis, saveSessionGeo } from '../core/cache/session-cache';
 import {
   getCachedMembership,
+  getCachedUserSecurityFlags,
   invalidateUserSecurityFlagsCache,
   resolveCompanyIdFromOrg,
   resolveOrgIdFromCompany,
@@ -57,6 +58,20 @@ const ALLOWED_ORGANIZATION_PATHS = new Set([
 const MFA_STEP_UP_AUTH_PATHS = new Set([
   '/change-email',
   '/two-factor/generate-backup-codes',
+]);
+
+// Authenticated Better Auth mutation paths blocked while must_change_password is true.
+// Never includes /change-password, /sign-out, /get-session, or public auth endpoints.
+const MUST_CHANGE_PASSWORD_BLOCKED_PATHS = new Set([
+  '/organization/set-active',
+  '/change-email',
+  '/two-factor/enable',
+  '/two-factor/disable',
+  '/two-factor/generate-backup-codes',
+  '/link-social',
+  '/unlink-account',
+  '/update-user',
+  '/delete-user',
 ]);
 
 /**
@@ -341,6 +356,8 @@ export const auth = betterAuth({
     storeSessionInDatabase: true,
     expiresIn: 60 * 60 * 24 * 7, // 7 días
     updateAge: 60 * 60 * 24, // 1 día
+    freshAge: 60 * 15, // 15 min para operaciones sensibles
+    // cookieCache intentionally disabled to guarantee 0ms instant revocation via Redis secondaryStorage.
   },
   secondaryStorage: {
     get: async (key: string) => {
@@ -543,17 +560,39 @@ export const auth = betterAuth({
         }
       }
 
-      // 4. Enforce MFA step-up on high-risk Better Auth account security mutations
-      if (MFA_STEP_UP_AUTH_PATHS.has(ctx.path)) {
+      // 4. Enforce must_change_password & MFA step-up on authenticated Better Auth mutation paths.
+      //    Never calls getSessionFromCtx on public endpoints.
+      const requiresPasswordChangeCheck = MUST_CHANGE_PASSWORD_BLOCKED_PATHS.has(ctx.path);
+      const requiresMfaStepUp = MFA_STEP_UP_AUTH_PATHS.has(ctx.path);
+      if (requiresPasswordChangeCheck || requiresMfaStepUp) {
         const sessionData = await getSessionFromCtx(ctx);
         if (sessionData?.user && sessionData?.session) {
-          try {
-            await requireMfaStepUp(sessionData.user.id, sessionData.session.id);
-          } catch (err) {
-            if (err instanceof DomainError) {
-              throwApiErrorFromDomain(err, 'MFA_STEP_UP_REQUIRED');
+          if (requiresPasswordChangeCheck) {
+            const flags = await getCachedUserSecurityFlags(sessionData.user.id);
+            const rawUser = sessionData.user as typeof sessionData.user & {
+              mustChangePassword?: boolean | null;
+              must_change_password?: boolean | null;
+            };
+            const mustChange = flags
+              ? flags.mustChangePassword
+              : Boolean(rawUser.mustChangePassword || rawUser.must_change_password);
+            if (mustChange) {
+              throw new APIError('FORBIDDEN', {
+                message: 'Debes actualizar tu contraseña temporal antes de continuar.',
+                code: 'PASSWORD_CHANGE_REQUIRED',
+              });
             }
-            throw err;
+          }
+
+          if (requiresMfaStepUp) {
+            try {
+              await requireMfaStepUp(sessionData.user.id, sessionData.session.id);
+            } catch (err) {
+              if (err instanceof DomainError) {
+                throwApiErrorFromDomain(err, 'MFA_STEP_UP_REQUIRED');
+              }
+              throw err;
+            }
           }
         }
       }
@@ -769,33 +808,38 @@ export const auth = betterAuth({
           const headers = ((context as any)?.headers || (context as any)?.request?.headers) as Headers | undefined;
           const geoLocation = headers ? extractGeoFromHeaders(headers) : null;
 
-          const postCreateTasks: Promise<unknown>[] = [];
+          // Run non-critical post-login side effects in background so login stays fast.
+          void (async () => {
+            const postCreateTasks: Promise<unknown>[] = [];
 
-          if (geoLocation && sess.id) {
-            postCreateTasks.push(saveSessionGeo(sess.id, geoLocation));
-          }
+            if (geoLocation && sess.id) {
+              postCreateTasks.push(saveSessionGeo(sess.id, geoLocation));
+            }
 
-          if (sess.userId) {
-            postCreateTasks.push(
-              adminDb
-                .update(schema.user)
-                .set({ last_login: new Date() })
-                .where(eq(schema.user.id, sess.userId))
-                .catch((err) => console.error('[BetterAuth] Error actualizando last_login en session.create:', err)),
-            );
-            postCreateTasks.push(enforceMaxActiveSessions(sess.userId, 5));
-          }
+            if (sess.userId) {
+              postCreateTasks.push(
+                adminDb
+                  .update(schema.user)
+                  .set({ last_login: new Date() })
+                  .where(eq(schema.user.id, sess.userId))
+                  .catch((err) => console.error('[BetterAuth] Error actualizando last_login en session.create:', err)),
+              );
+              postCreateTasks.push(enforceMaxActiveSessions(sess.userId, 5));
+            }
 
-          if (postCreateTasks.length > 0) {
-            await Promise.allSettled(postCreateTasks);
-          }
+            if (postCreateTasks.length > 0) {
+              await Promise.allSettled(postCreateTasks);
+            }
 
-          if (sess.userId) {
-            broadcastToUser(sess.userId, RealtimeEvents.USER.SESSION_CREATED, {
-              id: sess.userId,
-              sessionId: sess.id,
-            });
-          }
+            if (sess.userId) {
+              broadcastToUser(sess.userId, RealtimeEvents.USER.SESSION_CREATED, {
+                id: sess.userId,
+                sessionId: sess.id,
+              });
+            }
+          })().catch((err) => {
+            console.error('[BetterAuth] Error en tareas post-login:', err);
+          });
         },
       },
     },
@@ -883,6 +927,8 @@ export const auth = betterAuth({
     },
   },
   advanced: {
+    cookiePrefix: 'zelys',
+    useSecureCookies: env.NODE_ENV === 'production',
     ipAddress: {
       ipAddressHeaders: env.TRUSTED_PROXY_HEADERS ? ['cf-connecting-ip', 'x-real-ip'] : [],
       ipv6Subnet: 64,

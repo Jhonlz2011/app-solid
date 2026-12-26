@@ -68,6 +68,7 @@
             header_up X-Original-Host {host}
             header_up X-Real-IP {remote_host}
             header_up X-Internal-Spa "true"
+            header_up X-Internal-Spa-Secret {$INTERNAL_SPA_SECRET:}
 
             # Salvavidas de alta disponibilidad: si el backend no responde o da error (4xx/5xx),
             # servir inmediatamente el index.html local para que la app cargue sin interrupciones

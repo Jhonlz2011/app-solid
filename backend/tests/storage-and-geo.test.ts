@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import sharp from 'sharp';
 import { extractGeoFromHeaders } from '../src/plugins/ip';
-import { publicStorageService } from '../src/core/storage';
+import { publicStorageService, resolveSafeR2Key } from '../src/core/storage';
 import { DomainError } from '../src/core/errors';
 
 const UUID_V7_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -142,5 +142,26 @@ describe('Cloudflare GeoIP headers, Bun.randomUUIDv7, and Sharp 0.35.5 validatio
     }
     expect(avatarErr).toBeInstanceOf(DomainError);
     expect((avatarErr as DomainError).status).toBe(400);
+  });
+
+  it('enforces CDN origin, tenant prefix, and traversal protection in resolveSafeR2Key', () => {
+    const cdn = (process.env.NEXT_PUBLIC_CDN_URL || 'https://cdn.zelys.app').replace(/\/$/, '');
+
+    // Valid tenant product key
+    expect(resolveSafeR2Key(`${cdn}/t/acme/products/123-abc.webp`, 't/acme/products/')).toBe('t/acme/products/123-abc.webp');
+    expect(resolveSafeR2Key(`${cdn}/t/acme/logo-123.webp?v=2`, 't/acme/')).toBe('t/acme/logo-123.webp');
+
+    // Cross-tenant deletion attempts rejected
+    expect(resolveSafeR2Key(`${cdn}/t/victim/products/123-abc.webp`, 't/acme/products/')).toBeNull();
+    expect(resolveSafeR2Key(`${cdn}/t/acme-evil/products/123-abc.webp`, 't/acme/')).toBeNull();
+    expect(resolveSafeR2Key(`${cdn}/t/acme/logo-123.webp`, 't/acme/products/')).toBeNull();
+
+    // Path traversal / encoding / origin spoofing rejected
+    expect(resolveSafeR2Key(`${cdn}/t/acme/products/../secret.webp`, 't/acme/products/')).toBeNull();
+    expect(resolveSafeR2Key(`${cdn}/t/acme/products/%2e%2e/victim/a.webp`, 't/acme/products/')).toBeNull();
+    expect(resolveSafeR2Key(`${cdn}/t/acme/products/a%00b.webp`, 't/acme/products/')).toBeNull();
+    expect(resolveSafeR2Key(`${cdn}/t/acme/products/a\\b.webp`, 't/acme/products/')).toBeNull();
+    expect(resolveSafeR2Key(`https://evil.example/t/acme/products/123.webp`, 't/acme/products/')).toBeNull();
+    expect(resolveSafeR2Key(`not-a-url`, 't/acme/products/')).toBeNull();
   });
 });

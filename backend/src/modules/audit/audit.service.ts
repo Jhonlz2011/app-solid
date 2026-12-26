@@ -1,6 +1,6 @@
-import { sql, inArray } from '@app/schema';
+import { sql } from '@app/schema';
 import { db, adminDb, listener, tenantStorage, type Tx } from '../../core/db';
-import { auditQueue, auditLogs } from '@app/schema/tables';
+import { auditLogs } from '@app/schema/tables';
 
 export interface AuditContext {
     userId?: number | string | null;
@@ -17,113 +17,152 @@ export async function withAuditTransaction<T>(
     operation: (tx: Tx) => Promise<T>
 ): Promise<T> {
     return await db.transaction(async (tx: Tx) => {
-        // Tenant context (company_id) is now auto-injected by the db proxy
-        // from AsyncLocalStorage when the transaction starts.
-        // We only need to set user_id and ip_address here for audit triggers.
+        // Tenant context (company_id, user_id, ip_address) is auto-injected by the db proxy
+        // from AsyncLocalStorage in a single SQL statement when the top-level transaction starts.
+        // Only run a consolidated set_config if the caller passed overrides that differ from ALS
+        // or we are nested inside an existing transaction.
         const store = tenantStorage.getStore();
-        const userId = context?.userId || store?.userId;
-        const ipAddress = context?.ipAddress || store?.ipAddress;
+        const overrideCalls: ReturnType<typeof sql>[] = [];
 
-        if (userId) {
-            await tx.execute(sql`SELECT set_config('app.user_id', ${userId.toString()}, true)`);
+        if (context?.userId !== undefined && context?.userId !== null && String(context.userId) !== String(store?.userId ?? '')) {
+            overrideCalls.push(sql`set_config('app.user_id', ${context.userId.toString()}, true)`);
         }
-        if (ipAddress) {
-            await tx.execute(sql`SELECT set_config('app.ip_address', ${ipAddress}, true)`);
+        if (context?.ipAddress && context.ipAddress !== store?.ipAddress) {
+            overrideCalls.push(sql`set_config('app.ip_address', ${context.ipAddress}, true)`);
+        }
+
+        if (overrideCalls.length > 0) {
+            await tx.execute(sql`SELECT ${sql.join(overrideCalls, sql`, `)}`);
         }
 
         return await operation(tx);
     });
 }
 
+const SENSITIVE_KEY_PATTERNS = [
+    'password',
+    'password_hash',
+    'passwordhash',
+    'token',
+    'access_token',
+    'refresh_token',
+    'id_token',
+    'secret',
+    'totp_secret',
+    'backup_codes',
+];
+
+function isSensitiveKey(key: string): boolean {
+    const lower = key.toLowerCase();
+    return SENSITIVE_KEY_PATTERNS.some((pattern) => lower === pattern || lower.includes(pattern));
+}
+
 /**
- * Removes sensitive data (like password hashes or tokens) from the audit logs
+ * Recursively removes sensitive data (password hashes, tokens, secrets, backup codes)
+ * from nested audit log objects and arrays.
  */
-function scrubData(data: any): any {
-    if (!data) return null;
-    const cloned = { ...data };
-    
-    // Lista negra de propiedades
-    const sensitiveKeys = ['password_hash', 'token', 'secret'];
-    
-    for (const key of sensitiveKeys) {
-        if (key in cloned) {
-            delete cloned[key];
-        }
+export function scrubData(data: unknown, depth = 0): any {
+    if (data === null || data === undefined) return null;
+    if (depth >= 10) return '[TRUNCATED]';
+    if (Array.isArray(data)) {
+        return data.map((item) => (typeof item === 'object' && item !== null ? scrubData(item, depth + 1) : item));
     }
-    
+    if (typeof data !== 'object' || data instanceof Date) {
+        return data;
+    }
+
+    const cloned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+        if (isSensitiveKey(key)) {
+            continue;
+        }
+        cloned[key] = typeof value === 'object' && value !== null && !(value instanceof Date)
+            ? scrubData(value, depth + 1)
+            : value;
+    }
     return cloned;
 }
 
 const BATCH_SIZE = 500;
 let isProcessing = false;
+let pendingRescan = false;
 
 /**
- * Background worker to move audit trails from the RAM-optimized queue mapping to the target log table
+ * Multi-replica safe background worker that atomically claims and moves audit rows
+ * from `_audit_queue` into `audit_logs` using `DELETE ... FOR UPDATE SKIP LOCKED RETURNING`.
  */
 export async function processAuditQueue() {
-    if (isProcessing) return;
+    if (isProcessing) {
+        pendingRescan = true;
+        return;
+    }
     isProcessing = true;
 
     try {
         let hasMore = true;
         while (hasMore) {
-            // 1. Take a batch of up to 500 rows from the lightweight queue
-            // Use adminDb to bypass RLS — this worker processes ALL tenants' audit logs
-            const pendingLogs = await adminDb.select().from(auditQueue).limit(BATCH_SIZE);
-            
-            if (pendingLogs.length === 0) {
+            const movedCount = await adminDb.transaction(async (tx) => {
+                const rawResult = await tx.execute(sql`
+                    DELETE FROM "_audit_queue"
+                    WHERE id IN (
+                        SELECT id FROM "_audit_queue"
+                        ORDER BY id ASC
+                        LIMIT ${BATCH_SIZE}
+                        FOR UPDATE SKIP LOCKED
+                    )
+                    RETURNING id, company_id, table_name, record_id, action, old_data, new_data, user_id, ip_address, created_at
+                `);
+                const pendingLogs = (Array.isArray(rawResult)
+                    ? rawResult
+                    : (rawResult as { rows?: Array<Record<string, any>> }).rows ?? []) as Array<Record<string, any>>;
+
+                if (pendingLogs.length === 0) {
+                    return 0;
+                }
+
+                const formattedLogs = pendingLogs.map((log) => ({
+                    tableName: log.table_name,
+                    recordId: log.record_id,
+                    action: String(log.action).toUpperCase() as any,
+                    oldData: scrubData(log.old_data),
+                    newData: scrubData(log.new_data),
+                    userId: log.user_id || null,
+                    company_id: log.company_id ?? null,
+                    ipAddress: log.ip_address || null,
+                    createdAt: log.created_at ? new Date(log.created_at) : new Date(),
+                }));
+
+                await tx.insert(auditLogs).values(formattedLogs);
+                return formattedLogs.length;
+            });
+
+            if (movedCount === 0) {
                 hasMore = false;
                 break;
             }
 
-            const idsToDelete = pendingLogs.map(log => log.id);
+            console.log(`[Audit Worker] ${movedCount} logs successfully processed and scrubbed.`);
 
-            // 2. Format and scrub the payload for the final destination table
-            const formattedLogs = pendingLogs.map(log => {
-                // Validate the action against the enum
-                const actionString = log.action.toUpperCase();
-                
-                return {
-                    tableName: log.tableName,
-                    recordId: log.recordId,
-                    action: actionString as any, // Cast exactly to 'INSERT' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'EXPORT'
-                    oldData: scrubData(log.oldData),
-                    newData: scrubData(log.newData),
-                    userId: log.userId || null,
-                    company_id: log.company_id || null,
-                    ipAddress: log.ipAddress || null,
-                    createdAt: log.createdAt,
-                };
-            });
-
-            // 3. ACID transaction to move the batch safely
-            // Use adminDb to bypass RLS — audit logs span all tenants
-            await adminDb.transaction(async (tx) => {
-                // Insert into the heavy, indexed destination table
-                await tx.insert(auditLogs).values(formattedLogs);
-                
-                // Delete from the queue
-                await tx.delete(auditQueue).where(inArray(auditQueue.id, idsToDelete));
-            });
-
-            console.log(`[Audit Worker] ${formattedLogs.length} logs successfully processed and scrubbed.`);
-            
-            // Wait for next cycle to release Event Loop slightly if many records are being dumped
-            hasMore = pendingLogs.length === BATCH_SIZE;
+            // Release Event Loop slightly when draining large backlogs
+            hasMore = movedCount === BATCH_SIZE;
             if (hasMore) {
-                await new Promise(r => setTimeout(r, 50)); 
+                await new Promise(r => setTimeout(r, 50));
             }
         }
-
     } catch (error) {
         console.error("[Audit Worker] Error processing the audit queue:", error);
     } finally {
         isProcessing = false;
+        if (pendingRescan && auditWorkerStarted) {
+            pendingRescan = false;
+            void processAuditQueue();
+        }
     }
 }
 
 let debounceTimeout: ReturnType<typeof setTimeout> | null = null;
 let listenerRetryTimeout: ReturnType<typeof setTimeout> | null = null;
+let listenHandle: { unlisten: () => Promise<void> } | null = null;
 let listenerRetryAttempt = 0;
 let listenerConnecting = false;
 let auditWorkerStarted = false;
@@ -132,7 +171,7 @@ const LISTENER_RETRY_BASE_MS = 1_000;
 const LISTENER_RETRY_MAX_MS = 30_000;
 
 function connectAuditListener() {
-    if (listenerConnecting || listenerRetryTimeout) return;
+    if (listenerConnecting || listenerRetryTimeout || !auditWorkerStarted) return;
 
     listenerConnecting = true;
     void listener.listen('audit_queue_channel', () => {
@@ -143,15 +182,23 @@ function connectAuditListener() {
         debounceTimeout = setTimeout(() => {
             void processAuditQueue();
         }, 250);
-    }).then(() => {
+    }).then((handle) => {
         listenerConnecting = false;
         listenerRetryAttempt = 0;
+
+        if (!auditWorkerStarted) {
+            void handle.unlisten().catch(() => {});
+            return;
+        }
+
+        listenHandle = handle;
         console.log('✅ Audit Worker PostgreSQL listener connected');
 
         // Procesa cualquier registro pendiente al recuperar la conexión.
         void processAuditQueue();
     }).catch((error: unknown) => {
         listenerConnecting = false;
+        if (!auditWorkerStarted) return;
         const retryDelay = Math.min(
             LISTENER_RETRY_BASE_MS * 2 ** listenerRetryAttempt,
             LISTENER_RETRY_MAX_MS,
@@ -190,6 +237,11 @@ export function stopAuditWorker() {
         clearTimeout(listenerRetryTimeout);
         listenerRetryTimeout = null;
     }
+    if (listenHandle) {
+        void listenHandle.unlisten().catch(() => {});
+        listenHandle = null;
+    }
+    pendingRescan = false;
     auditWorkerStarted = false;
     console.log("⏹️ Audit Worker suspended (connection closes with server)");
 }

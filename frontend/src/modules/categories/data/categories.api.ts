@@ -13,21 +13,24 @@ import type {
 // =============================================================================
 
 export const categoriesApi = {
-    listCategories: async (flat = false): Promise<CategoryNode[]> => {
-        const { data, error } = await api.categories.get({ query: { flat: flat ? 'true' : undefined } });
-        if (error) throwApiError(error);
+    listCategories: async (flat = false, signal?: AbortSignal): Promise<CategoryNode[]> => {
+        const { data, error } = await api.categories.get({
+            query: { flat: flat ? 'true' : undefined },
+            fetch: { signal },
+        });
+        if (error) throwApiError(error, signal);
         return (data as CategoryNode[]) || [];
     },
 
-    getCategory: async (id: number): Promise<CategoryDetail> => {
-        const { data, error } = await api.categories({ id }).get();
-        if (error) throwApiError(error);
+    getCategory: async (id: number, signal?: AbortSignal): Promise<CategoryDetail> => {
+        const { data, error } = await api.categories({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as CategoryDetail;
     },
 
-    getCategoryFormSchema: async (id: number): Promise<CategoryFormSchemaData> => {
-        const { data, error } = await api.categories({ id })['form-schema'].get();
-        if (error) throwApiError(error);
+    getCategoryFormSchema: async (id: number, signal?: AbortSignal): Promise<CategoryFormSchemaData> => {
+        const { data, error } = await api.categories({ id })['form-schema'].get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as CategoryFormSchemaData;
     },
 
@@ -61,9 +64,9 @@ export const categoriesApi = {
         return data as CategoryNode;
     },
 
-    checkReferences: async (id: number): Promise<CategoryReferences> => {
-        const { data, error } = await api.categories({ id }).references.get();
-        if (error) throwApiError(error);
+    checkReferences: async (id: number, signal?: AbortSignal): Promise<CategoryReferences> => {
+        const { data, error } = await api.categories({ id }).references.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as CategoryReferences;
     },
 

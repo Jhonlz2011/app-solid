@@ -9,7 +9,7 @@ import { attributeKeys } from './attributes.keys';
 export function useAttributeList() {
     return createQuery(() => ({
         queryKey: attributeKeys.all,
-        queryFn: () => attributesApi.list(),
+        queryFn: ({ signal }) => attributesApi.list(signal),
         staleTime: STALE_TIME.LONG,
         gcTime: GC_TIME.DEFAULT,
     }));
@@ -21,7 +21,7 @@ export function useAttributeList() {
 export function useAttributeDetail(id: () => number | null | undefined) {
     return createQuery(() => ({
         queryKey: attributeKeys.detail(id() ?? 0),
-        queryFn: () => attributesApi.get(id()!),
+        queryFn: ({ signal }) => attributesApi.get(id()!, signal),
         enabled: Boolean(id() && id()! > 0),
         staleTime: STALE_TIME.MEDIUM,
         gcTime: GC_TIME.DEFAULT,
@@ -35,7 +35,7 @@ export function useAttributeDetail(id: () => number | null | undefined) {
 export function useCheckAttributeReferences(id: () => number | null | undefined, enabled: () => boolean) {
     return createQuery(() => ({
         queryKey: attributeKeys.references(id() ?? 0),
-        queryFn: () => attributesApi.checkReferences(id()!),
+        queryFn: ({ signal }) => attributesApi.checkReferences(id()!, signal),
         enabled: enabled() && Boolean(id()),
         staleTime: 0,
         gcTime: GC_TIME.PREFLIGHT,

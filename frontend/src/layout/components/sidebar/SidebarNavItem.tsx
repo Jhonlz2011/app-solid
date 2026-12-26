@@ -42,6 +42,7 @@ export const SidebarNavItem: Component<SidebarNavItemProps> = (props) => {
     });
 
     const focusFirstTooltipLink = () => {
+        clearTimeout(focusTimeout);
         focusTimeout = setTimeout(() => {
             const firstLink = tooltip.getTooltipRef()?.querySelector('a') as HTMLAnchorElement | null;
             firstLink?.focus();

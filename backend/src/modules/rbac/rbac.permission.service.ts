@@ -1,6 +1,6 @@
 import { adminDb } from '../../core/db';
 import { authUserRoles, authRoles, authRolePermissions, sessions, member } from '@app/schema/tables';
-import { eq, and, ne, or, isNull } from '@app/schema';
+import { eq, and, ne, or, isNull, inArray } from '@app/schema';
 import { redis } from '../../core/cache/redis';
 import { purgeSessionsFromRedis } from '../../core/cache/session-cache';
 import { invalidateMembershipCache, resolveOrgIdFromCompany } from '../../core/cache/auth-cache';
@@ -291,9 +291,90 @@ export async function revokeTenantUserSessions(userId: string | number, companyI
     }
 }
 
-/** Invalidate cached user facets for a company. */
+/**
+ * Batch-revoke tenant-scoped sessions for multiple users (eliminates N+1 DB calls in bulk deactivation).
+ */
+export async function revokeTenantUsersSessionsBatch(
+    userIds: Array<string | number>,
+    companyId: number,
+): Promise<void> {
+    const uniqueIds = [...new Set(userIds.map((id) => String(id)).filter(Boolean))];
+    if (uniqueIds.length === 0) return;
+
+    const organizationId = await resolveOrgIdFromCompany(companyId);
+    if (!organizationId) return;
+
+    await invalidateMembershipCache(organizationId, uniqueIds);
+
+    const otherActiveRows = await adminDb
+        .selectDistinct({ userId: member.userId })
+        .from(member)
+        .where(and(
+            inArray(member.userId, uniqueIds),
+            ne(member.organizationId, organizationId),
+            eq(member.status, 'ACTIVE'),
+        ));
+
+    const multiOrgSet = new Set(otherActiveRows.map((r) => r.userId));
+    const multiOrgIds = uniqueIds.filter((id) => multiOrgSet.has(id));
+    const singleOrgIds = uniqueIds.filter((id) => !multiOrgSet.has(id));
+
+    const deleteTasks: Array<Promise<Array<{ id: string; userId: string; token: string }>>> = [];
+
+    if (multiOrgIds.length > 0) {
+        deleteTasks.push(
+            adminDb
+                .delete(sessions)
+                .where(and(
+                    inArray(sessions.userId, multiOrgIds),
+                    eq(sessions.activeOrganizationId, organizationId),
+                ))
+                .returning({ id: sessions.id, userId: sessions.userId, token: sessions.token }),
+        );
+    }
+
+    if (singleOrgIds.length > 0) {
+        deleteTasks.push(
+            adminDb
+                .delete(sessions)
+                .where(and(
+                    inArray(sessions.userId, singleOrgIds),
+                    or(
+                        eq(sessions.activeOrganizationId, organizationId),
+                        isNull(sessions.activeOrganizationId),
+                    ),
+                ))
+                .returning({ id: sessions.id, userId: sessions.userId, token: sessions.token }),
+        );
+    }
+
+    const deletedGroups = await Promise.all(deleteTasks);
+    const allDeleted = deletedGroups.flat();
+    if (allDeleted.length === 0) return;
+
+    const byUser = new Map<string, Array<{ id: string; token: string }>>();
+    for (const s of allDeleted) {
+        const list = byUser.get(s.userId) ?? [];
+        list.push({ id: s.id, token: s.token });
+        byUser.set(s.userId, list);
+    }
+
+    await Promise.all(
+        Array.from(byUser.entries()).map(([uid, list]) => purgeSessionsFromRedis(uid, list)),
+    );
+
+    for (const s of allDeleted) {
+        broadcastToUser(s.userId, RealtimeEvents.USER.SESSION_REVOKED, {
+            id: s.userId,
+            sessionId: s.id,
+            companyId,
+        });
+    }
+}
+
+/** Invalidate cached user facets for a company (O(1) Redis INCR). */
 export async function invalidateUserFacetsCache(companyId: number): Promise<void> {
-    await cacheService.invalidate(`rbac:facets:users:${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`rbac:facets:users:${companyId}`);
 }
 
 /** Invalidate cached tenant roles list for a company. */
@@ -305,7 +386,8 @@ export async function invalidateRolesListCache(companyId: number): Promise<void>
 export async function invalidateCompanyRbacCache(companyId: number): Promise<void> {
     await Promise.all([
         cacheService.invalidate(`rbac:auth_ctx:*:${companyId}`),
-        cacheService.invalidate(`rbac:facets:users:${companyId}:*`),
+        cacheService.bumpNamespaceVersion(`rbac:facets:users:${companyId}`),
+        cacheService.invalidate(`rbac:role_perms:${companyId}:*`),
         cacheService.del(`rbac:roles:list:${companyId}`),
     ]);
 }

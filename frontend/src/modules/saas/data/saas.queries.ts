@@ -1,5 +1,6 @@
 import { createQuery, createMutation, queryOptions, useQueryClient } from '@tanstack/solid-query';
 import { saasApi } from './saas.api';
+import { broadcast, BroadcastEvents } from '@shared/store/broadcast.store';
 import type { UpgradePlanBodyType } from '@app/schema/backend';
 
 export const saasKeys = {
@@ -14,13 +15,13 @@ export const saasQueries = {
     plans: () =>
         queryOptions({
             queryKey: saasKeys.plans(),
-            queryFn: saasApi.getPlans,
+            queryFn: ({ signal }) => saasApi.getPlans(signal),
             staleTime: 1000 * 60 * 30, // 30 mins
         }),
     subscription: () =>
         queryOptions({
             queryKey: saasKeys.subscription(),
-            queryFn: saasApi.getMySubscription,
+            queryFn: ({ signal }) => saasApi.getMySubscription(signal),
             staleTime: 1000 * 60 * 5, // 5 mins
         }),
 };
@@ -39,6 +40,7 @@ export function useUpgradePlan() {
         mutationFn: (body: UpgradePlanBodyType) => saasApi.upgradePlan(body),
         onSuccess: () => {
             queryClient.invalidateQueries({ queryKey: saasKeys.subscription() });
+            broadcast.emit(BroadcastEvents.SUBSCRIPTION_UPDATED, undefined, { remoteOnly: true });
         },
     }));
 }

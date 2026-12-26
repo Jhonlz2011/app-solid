@@ -155,7 +155,9 @@
 @layer base {
   button, a, input, select, textarea, [tabindex]:not([tabindex="-1"]) {
     outline: none;
-    transition: property(outline-offset, outline-color, box-shadow) 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+    transition-property: outline-offset, outline-color, box-shadow;
+    transition-duration: 0.15s;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
   }
   
   button:focus-visible, 

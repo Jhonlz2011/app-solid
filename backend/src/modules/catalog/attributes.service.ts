@@ -1,5 +1,5 @@
 import { eq, asc, and, sql } from '@app/schema';
-import { db } from '../../core/db';
+import { db, withTenantContext } from '../../core/db';
 import { attributeDefinitions, categoryAttributes, categories } from '@app/schema/tables';
 import type { AttributeDefPayload, AttributeItem, AttributeDetail, AttributeReferences } from '@app/schema/dto';
 import { DomainError } from '../../core/errors';
@@ -65,83 +65,91 @@ async function generateUniqueKey(label: string, companyId: number): Promise<stri
 
 export async function listAttributes(companyId: number): Promise<AttributeItem[]> {
     return cacheService.getOrSet(`attributes:c${companyId}:list`, async () => {
-        return db.select().from(attributeDefinitions)
-            .where(eq(attributeDefinitions.company_id, companyId))
-            .orderBy(asc(attributeDefinitions.label));
+        return withTenantContext({ companyId }, async (tx) => {
+            return tx.select().from(attributeDefinitions)
+                .where(eq(attributeDefinitions.company_id, companyId))
+                .orderBy(asc(attributeDefinitions.label));
+        });
     }, 3600);
 }
 
 export async function getAttribute(id: number, companyId: number): Promise<AttributeDetail> {
-    const [attr] = await db.select().from(attributeDefinitions)
-        .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
-    if (!attr) throw new DomainError('Atributo no encontrado', 404);
+    return withTenantContext({ companyId }, async (tx) => {
+        const [attr] = await tx.select().from(attributeDefinitions)
+            .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
+        if (!attr) throw new DomainError('Atributo no encontrado', 404);
 
-    // Get categories using this attribute (strictly tenant-guarded)
-    const usedIn = await db
-        .select({
-            categoryId: categoryAttributes.category_id,
-            categoryName: categories.name,
-            required: categoryAttributes.required,
-        })
-        .from(categoryAttributes)
-        .innerJoin(
-            categories,
-            and(
-                eq(categories.id, categoryAttributes.category_id),
-                eq(categories.company_id, companyId)
+        // Get categories using this attribute (strictly tenant-guarded)
+        const usedIn = await tx
+            .select({
+                categoryId: categoryAttributes.category_id,
+                categoryName: categories.name,
+                required: categoryAttributes.required,
+            })
+            .from(categoryAttributes)
+            .innerJoin(
+                categories,
+                and(
+                    eq(categories.id, categoryAttributes.category_id),
+                    eq(categories.company_id, companyId)
+                )
             )
-        )
-        .where(
-            and(
-                eq(categoryAttributes.attribute_def_id, id),
-                eq(categoryAttributes.company_id, companyId)
-            )
-        );
+            .where(
+                and(
+                    eq(categoryAttributes.attribute_def_id, id),
+                    eq(categoryAttributes.company_id, companyId)
+                )
+            );
 
-    return { ...attr, usedInCategories: usedIn };
+        return { ...attr, usedInCategories: usedIn };
+    });
 }
 
 export async function createAttribute(data: AttributeDefPayload, companyId: number): Promise<AttributeItem> {
-    // Auto-generate key from label
-    const key = await generateUniqueKey(data.label, companyId);
+    const created = await withTenantContext({ companyId }, async (tx) => {
+        // Auto-generate key from label
+        const key = await generateUniqueKey(data.label, companyId);
 
-    const [created] = await db.insert(attributeDefinitions).values({
-        key,
-        label: data.label,
-        type: data.type,
-        default_options: data.defaultOptions ?? null,
-        company_id: companyId,
-    }).returning();
+        const [row] = await tx.insert(attributeDefinitions).values({
+            key,
+            label: data.label,
+            type: data.type,
+            default_options: data.defaultOptions ?? null,
+            company_id: companyId,
+        }).returning();
+        return row;
+    });
 
-    await cacheService.invalidate(`attributes:c${companyId}:*`);
+    await cacheService.del(`attributes:c${companyId}:list`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.CREATED, { type: 'attribute', id: created.id, entity: created }, RealtimeEvents.ROOMS.ATTRIBUTES);
     return created;
 }
 
 export async function updateAttribute(id: number, data: Partial<AttributeDefPayload>, companyId: number): Promise<AttributeItem> {
-    // Verify ownership
-    const [existing] = await db.select().from(attributeDefinitions)
-        .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
-    if (!existing) throw new DomainError('Atributo no encontrado', 404);
-
     const renames = data.renamedOptions?.filter(r => r.from !== r.to && r.from.trim() && r.to.trim()) ?? [];
 
-    // key is IMMUTABLE — never updated after creation
-    const updateValues: Record<string, any> = {};
-    if (data.label !== undefined) updateValues.label = data.label;
-    if (data.type !== undefined) updateValues.type = data.type;
-    if (data.defaultOptions !== undefined) updateValues.default_options = data.defaultOptions;
-    updateValues.updated_at = new Date();
+    const updated = await withTenantContext({ companyId }, async (tx) => {
+        // Verify ownership
+        const [existing] = await tx.select().from(attributeDefinitions)
+            .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
+        if (!existing) throw new DomainError('Atributo no encontrado', 404);
 
-    // If there are renames, do everything in a single transaction
-    if (renames.length > 0) {
-        const [updated] = await db.transaction(async (tx) => {
-            // 1. Update the attribute definition itself
-            const [upd] = await tx.update(attributeDefinitions)
-                .set(updateValues)
-                .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)))
-                .returning();
+        // key is IMMUTABLE — never updated after creation
+        const updateValues: Record<string, any> = {};
+        if (data.label !== undefined) updateValues.label = data.label;
+        if (data.type !== undefined) updateValues.type = data.type;
+        if (data.defaultOptions !== undefined) updateValues.default_options = data.defaultOptions;
+        updateValues.updated_at = new Date();
 
+        // 1. Update the attribute definition itself
+        const [upd] = await tx.update(attributeDefinitions)
+            .set(updateValues)
+            .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)))
+            .returning();
+
+        if (!upd) throw new DomainError('Atributo no encontrado', 404);
+
+        if (renames.length > 0) {
             // 2. Cascade renames into category_attributes.specific_options (tenant-guarded)
             for (const { from, to } of renames) {
                 await tx.execute(sql`
@@ -178,25 +186,15 @@ export async function updateAttribute(id: number, data: Partial<AttributeDefPayl
                       AND pv.variant_attributes ->> ${existing.key} = ${from}
                 `);
             }
+        }
 
-            return [upd];
-        });
+        return upd;
+    });
 
-        if (!updated) throw new DomainError('Atributo no encontrado', 404);
-        await cacheService.invalidate(`attributes:c${companyId}:*`);
-        await cacheService.invalidate(`categories:c${companyId}:*`);
-        broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'attribute', id: updated.id, entity: updated }, RealtimeEvents.ROOMS.ATTRIBUTES);
-        return updated;
+    await cacheService.del(`attributes:c${companyId}:list`);
+    if (renames.length > 0) {
+        await cacheService.del(`categories:c${companyId}:enhanced:true`, `categories:c${companyId}:enhanced:false`);
     }
-
-    // Simple update (no renames)
-    const [updated] = await db.update(attributeDefinitions)
-        .set(updateValues)
-        .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)))
-        .returning();
-
-    if (!updated) throw new DomainError('Atributo no encontrado', 404);
-    await cacheService.invalidate(`attributes:c${companyId}:*`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'attribute', id: updated.id, entity: updated }, RealtimeEvents.ROOMS.ATTRIBUTES);
     return updated;
 }
@@ -205,13 +203,16 @@ export async function updateAttribute(id: number, data: Partial<AttributeDefPayl
  * Deactivate — single UPDATE with tenant guard (no separate SELECT needed).
  */
 export async function deactivateAttribute(id: number, companyId: number): Promise<AttributeItem> {
-    const [updated] = await db.update(attributeDefinitions)
-        .set({ is_active: false, updated_at: new Date() })
-        .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)))
-        .returning();
-    if (!updated) throw new DomainError('Atributo no encontrado', 404);
+    const updated = await withTenantContext({ companyId }, async (tx) => {
+        const [row] = await tx.update(attributeDefinitions)
+            .set({ is_active: false, updated_at: new Date() })
+            .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)))
+            .returning();
+        if (!row) throw new DomainError('Atributo no encontrado', 404);
+        return row;
+    });
 
-    await cacheService.invalidate(`attributes:c${companyId}:*`);
+    await cacheService.del(`attributes:c${companyId}:list`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'attribute', id: updated.id, entity: updated }, RealtimeEvents.ROOMS.ATTRIBUTES);
     return updated;
 }
@@ -220,13 +221,16 @@ export async function deactivateAttribute(id: number, companyId: number): Promis
  * Restore — single UPDATE with tenant guard (no separate SELECT needed).
  */
 export async function restoreAttribute(id: number, companyId: number): Promise<AttributeItem> {
-    const [updated] = await db.update(attributeDefinitions)
-        .set({ is_active: true, updated_at: new Date() })
-        .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)))
-        .returning();
-    if (!updated) throw new DomainError('Atributo no encontrado', 404);
+    const updated = await withTenantContext({ companyId }, async (tx) => {
+        const [row] = await tx.update(attributeDefinitions)
+            .set({ is_active: true, updated_at: new Date() })
+            .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)))
+            .returning();
+        if (!row) throw new DomainError('Atributo no encontrado', 404);
+        return row;
+    });
 
-    await cacheService.invalidate(`attributes:c${companyId}:*`);
+    await cacheService.del(`attributes:c${companyId}:list`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'attribute', id: updated.id, entity: updated }, RealtimeEvents.ROOMS.ATTRIBUTES);
     return updated;
 }
@@ -236,29 +240,31 @@ export async function restoreAttribute(id: number, companyId: number): Promise<A
  * Validates tenant ownership first, then counts category_attributes linking to this definition.
  */
 export async function checkAttributeReferences(id: number, companyId: number): Promise<AttributeReferences> {
-    // Verify attribute belongs to tenant
-    const [attr] = await db.select({ id: attributeDefinitions.id })
-        .from(attributeDefinitions)
-        .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
-    if (!attr) throw new DomainError('Atributo no encontrado', 404);
+    return withTenantContext({ companyId }, async (tx) => {
+        // Verify attribute belongs to tenant
+        const [attr] = await tx.select({ id: attributeDefinitions.id })
+            .from(attributeDefinitions)
+            .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
+        if (!attr) throw new DomainError('Atributo no encontrado', 404);
 
-    const [result] = await db.select({
-        count: sql<number>`count(*)`.mapWith(Number),
-    })
-        .from(categoryAttributes)
-        .where(
-            and(
-                eq(categoryAttributes.attribute_def_id, id),
-                eq(categoryAttributes.company_id, companyId)
-            )
-        );
+        const [result] = await tx.select({
+            count: sql<number>`count(*)`.mapWith(Number),
+        })
+            .from(categoryAttributes)
+            .where(
+                and(
+                    eq(categoryAttributes.attribute_def_id, id),
+                    eq(categoryAttributes.company_id, companyId)
+                )
+            );
 
-    const categoryCount = result?.count ?? 0;
+        const categoryCount = result?.count ?? 0;
 
-    return {
-        categories: categoryCount,
-        total: categoryCount,
-    };
+        return {
+            categories: categoryCount,
+            total: categoryCount,
+        };
+    });
 }
 
 /**
@@ -266,18 +272,20 @@ export async function checkAttributeReferences(id: number, companyId: number): P
  * Blocks deletion if used by any category.
  */
 export async function hardDeleteAttribute(id: number, companyId: number): Promise<{ success: true }> {
-    const [existing] = await db.select().from(attributeDefinitions)
-        .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
-    if (!existing) throw new DomainError('Atributo no encontrado', 404);
+    await withTenantContext({ companyId }, async (tx) => {
+        const [existing] = await tx.select().from(attributeDefinitions)
+            .where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
+        if (!existing) throw new DomainError('Atributo no encontrado', 404);
 
-    // Check references
-    const refs = await checkAttributeReferences(id, companyId);
-    if (refs.total > 0) {
-        throw new DomainError('No se puede eliminar: el atributo está vinculado a categorías', 409);
-    }
+        // Check references
+        const refs = await checkAttributeReferences(id, companyId);
+        if (refs.total > 0) {
+            throw new DomainError('No se puede eliminar: el atributo está vinculado a categorías', 409);
+        }
 
-    await db.delete(attributeDefinitions).where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
-    await cacheService.invalidate(`attributes:c${companyId}:*`);
+        await tx.delete(attributeDefinitions).where(and(eq(attributeDefinitions.id, id), eq(attributeDefinitions.company_id, companyId)));
+    });
+    await cacheService.del(`attributes:c${companyId}:list`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.DELETED, { type: 'attribute', id }, RealtimeEvents.ROOMS.ATTRIBUTES);
     return { success: true };
 }

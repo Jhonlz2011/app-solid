@@ -90,25 +90,41 @@ render(
             }
         });
 
+        const EXCLUDED_PERSIST_KEY_PARTS = new Set(['sessions', 'audit-log', 'check-email', 'can-delete']);
+
         return (
             <PersistQueryClientProvider 
                 client={queryClient} 
                 persistOptions={{ 
                     persister,
+                    buster: 'zelys-v2',
+                    maxAge: 24 * 60 * 60 * 1000,
                     dehydrateOptions: {
+                        shouldDehydrateQuery: (query) => {
+                            if (query.state.status !== 'success') return false;
+                            return !query.queryKey.some(
+                                (part) => typeof part === 'string' && EXCLUDED_PERSIST_KEY_PARTS.has(part),
+                            );
+                        },
                         shouldDehydrateMutation: (mutation) => {
                             // Solo persistir mutaciones que tengan un mutationKey estructurado
                             return !!mutation.options.mutationKey;
-                        }
+                        },
                     },
                 }}
                 onSuccess={() => {
-                    // P0-1: Only refetch actively mounted queries (not the entire cache)
-                    // to prevent thundering herd on cache rehydration from IndexedDB.
+                    // Only refetch active queries after rehydration when paused offline mutations exist;
+                    // otherwise rely on TanStack Query staleTime to avoid a full boot-time refetch storm.
                     if (!wasRecentlySynchronized()) {
-                        queryClient.resumePausedMutations().then(() => {
-                            queryClient.invalidateQueries({ refetchType: 'active' });
-                        });
+                        const pausedCount = queryClient
+                            .getMutationCache()
+                            .getAll()
+                            .filter((m) => m.state.isPaused).length;
+                        if (pausedCount > 0) {
+                            queryClient.resumePausedMutations().then(() => {
+                                queryClient.invalidateQueries({ refetchType: 'active' });
+                            });
+                        }
                     }
                 }}
             >

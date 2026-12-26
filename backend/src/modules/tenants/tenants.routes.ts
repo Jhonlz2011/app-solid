@@ -10,7 +10,7 @@ import {
   RbacAcceptInvitationResponseSchema,
   TenantHandoffRequestBodySchema,
   TenantHandoffRequestResponseSchema,
-  TenantHandoffConsumeQuerySchema,
+  TenantHandoffConsumeBodySchema,
   TenantHandoffConsumeResponseSchema,
   TenantRucLookupResponseSchema,
 } from '@app/schema/backend';
@@ -21,7 +21,7 @@ import { ipPlugin } from '../../plugins/ip';
 import { adminDb } from '../../core/db';
 import { companies, user, sessions } from '@app/schema/tables';
 import { eq, and } from '@app/schema';
-import { resolveSlugFromHost, normalizeTenantSlug, buildTenantUrl } from '@app/schema/utils';
+import { resolveSlugFromHost, normalizeTenantSlug, buildTenantUrl, isHexColor, isSafeAssetUrl } from '@app/schema/utils';
 import { getTenantBySlug } from '../../core/spa';
 import { auth } from '../../config/better-auth';
 import { UnauthorizedError, DomainError } from '../../core/errors';
@@ -226,22 +226,22 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
   )
 
   // =========================================================================
-  // GET /handoff/consume — validates and consumes the ticket exactly once
+  // POST /handoff/consume — validates and consumes the ticket exactly once
   // =========================================================================
-  .get(
+  .post(
     '/handoff/consume',
-    async ({ query, request }) => {
+    async ({ body, request }) => {
       const { user: sessionUser, session: currentSession } = await requireVerifiedSession(
         request,
         'La sesión no está habilitada para cambiar de empresa',
       );
 
-      const signedPayload = verifyHandoff(query.ticket);
+      const signedPayload = verifyHandoff(body.ticket);
       if (!signedPayload || signedPayload.userId !== sessionUser.id) {
         throw new DomainError('El handoff es inválido o expiró', 401);
       }
 
-      const key = handoffRedisKey(query.ticket);
+      const key = handoffRedisKey(body.ticket);
       // Native atomic GETDEL guarantees one-use across concurrent API instances.
       const storedRaw = await getDel(key);
       if (!storedRaw) throw new DomainError('El handoff ya fue utilizado o expiró', 401);
@@ -292,9 +292,10 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
                 const ttl = await redis.ttl(sessionToken);
                 if (ttl > 0) {
                   await redis.set(sessionToken, JSON.stringify(parsed), 'EX', ttl);
-                } else {
-                  await redis.set(sessionToken, JSON.stringify(parsed));
+                } else if (ttl === -1) {
+                  await redis.set(sessionToken, JSON.stringify(parsed), 'EX', 60 * 60 * 24 * 7);
                 }
+                // ttl === -2 means key already expired/removed: skip writing
               }
             }
           } catch { /* Redis best effort */ }
@@ -308,7 +309,7 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
       };
     },
     {
-      query: TenantHandoffConsumeQuerySchema,
+      body: TenantHandoffConsumeBodySchema,
       response: TenantHandoffConsumeResponseSchema,
     }
   )
@@ -477,16 +478,8 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
       throw new DomainError('System domain or invalid tenant host', 400);
     }
 
-    const [existing] = await adminDb
-      .select({ id: companies.id })
-      .from(companies)
-      .where(and(
-        eq(companies.slug, slug),
-        eq(companies.is_active, true),
-      ))
-      .limit(1);
-
-    if (!existing) {
+    const company = await getTenantBySlug(slug);
+    if (!company || !company.isActive) {
       throw new DomainError('Domain not registered or inactive', 404);
     }
 
@@ -529,10 +522,10 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
       slug: company.slug,
       businessName: company.businessName,
       tradeName: company.tradeName,
-      logoUrl: company.logoUrl,
-      primaryColor: company.primaryColor,
-      themeColor: company.themeColor,
-      loginBgUrl: company.loginBgUrl,
+      logoUrl: isSafeAssetUrl(company.logoUrl) ? company.logoUrl : null,
+      primaryColor: isHexColor(company.primaryColor) ? company.primaryColor : '#2563eb',
+      themeColor: isHexColor(company.themeColor) ? company.themeColor : '#1e40af',
+      loginBgUrl: isSafeAssetUrl(company.loginBgUrl) ? company.loginBgUrl : null,
     };
   }, {
     query: t.Object({ slug: t.Optional(t.String()) }),
@@ -570,8 +563,8 @@ export const tenantRoutes = new Elysia({ prefix: '/tenants', tags: ['Tenants'] }
       if (company && company.isActive) {
         companyName = company.businessName;
         shortName = company.tradeName || company.businessName;
-        primaryColor = company.primaryColor;
-        if (company.logoUrl) {
+        primaryColor = isHexColor(company.primaryColor) ? company.primaryColor : '#2563eb';
+        if (isSafeAssetUrl(company.logoUrl)) {
           icon192 = company.logoUrl;
           icon512 = company.logoUrl;
         }

@@ -326,22 +326,27 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
         },
     });
 
+    // Container ref (reactive signal so virtualizer initializes reliably on mount)
+    const [scrollContainer, setScrollContainer] = createSignal<HTMLDivElement | null>(null);
+
     // Expose table instance to parent
     onMount(() => {
         local.tableRef?.(table);
     });
 
-    // Virtualizer for rows
-    const rowVirtualizer = createMemo(() => {
-        if (!local.enableVirtualization || !tableContainerRef) return null;
-
-        return createVirtualizer({
-            count: table.getRowModel().rows.length,
-            getScrollElement: () => tableContainerRef!,
-            estimateSize: () => local.estimatedRowHeight ?? 52,
-            overscan: 5,
-        });
+    // Single stable virtualizer instance (prevents ResizeObserver/listener churn on row changes)
+    const rowVirtualizer = createVirtualizer({
+        get count() {
+            return local.enableVirtualization ? table.getRowModel().rows.length : 0;
+        },
+        getScrollElement: () => scrollContainer(),
+        estimateSize: () => local.estimatedRowHeight ?? 52,
+        overscan: 5,
+        get enabled() {
+            return Boolean(local.enableVirtualization && scrollContainer());
+        },
     });
+    const isVirtualized = () => Boolean(local.enableVirtualization && scrollContainer());
 
     // Pagination options (always includes active pageSize so Kobalte Select never renders blank)
     const pageSizes = createMemo(() => {
@@ -357,7 +362,7 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
         <div class={`flex flex-col h-full ${local.class ?? ''}`}>
             {/* Table Container with Virtual Scroll */}
             <div
-                ref={tableContainerRef}
+                ref={setScrollContainer}
                 class="flex-1 overflow-x-auto overflow-y-auto relative transition-opacity duration-150"
                 style={{
                     ...(local.enableVirtualization ? { contain: 'strict' } : {}),
@@ -372,15 +377,15 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                                 <TableRow>
                                     <For each={headerGroup.headers}>
                                         {(header) => {
-                                            const { className: pinClasses, style: pinStyles } = getHeaderPinningStyles(header.column);
+                                            const pinning = createMemo(() => getHeaderPinningStyles(header.column));
 
                                             return (
                                                 <TableHead
                                                     class={cn(
                                                         'text-xs tracking-wider text-muted font-semibold',
-                                                        pinClasses,
+                                                        pinning().className,
                                                     )}
-                                                    style={pinStyles}
+                                                    style={pinning().style}
                                                 >
                                                     <Show when={!header.isPlaceholder}>
                                                         {flexRender(header.column.columnDef.header, header.getContext())}
@@ -397,8 +402,8 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                     {/* Body */}
                     <TableBody
                         style={
-                            local.enableVirtualization && rowVirtualizer()
-                                ? { height: `${rowVirtualizer()!.getTotalSize()}px`, position: 'relative' }
+                            isVirtualized()
+                                ? { height: `${rowVirtualizer.getTotalSize()}px`, position: 'relative' }
                                 : undefined
                         }
                     >
@@ -410,9 +415,9 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                                         <TableRow class="hover:bg-transparent">
                                             <For each={table.getVisibleLeafColumns()}>
                                                 {(col) => {
-                                                    const { className: pinClasses, style: pinStyles } = getCellPinningStyles(col);
+                                                    const pinning = createMemo(() => getCellPinningStyles(col));
                                                     return (
-                                                        <TableCell class={cn('bg-card', col.getIsPinned() && pinClasses)} style={pinStyles}>
+                                                        <TableCell class={cn('bg-card', col.getIsPinned() && pinning().className)} style={pinning().style}>
                                                             <Skeleton class="h-5 w-full rounded-md" />
                                                         </TableCell>
                                                     );
@@ -439,7 +444,7 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                                 }
                             >
                                 <Show
-                                    when={local.enableVirtualization && rowVirtualizer()}
+                                    when={isVirtualized()}
                                     fallback={
                                         // Non-virtualized rows — <Index> tracks by position,
                                         // preserving DOM nodes (and scroll) when data changes.
@@ -455,7 +460,7 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                                     }
                                 >
                                     {/* Virtualized rows */}
-                                    <For each={rowVirtualizer()!.getVirtualItems()}>
+                                    <For each={rowVirtualizer.getVirtualItems()}>
                                         {(virtualRow) => {
                                             const row = table.getRowModel().rows[virtualRow.index];
                                             return (
@@ -464,7 +469,7 @@ export function DataTable<TData>(props: DataTableProps<TData>): JSX.Element {
                                                     onRowClick={local.onRowClick}
                                                     onRowHover={local.onRowHover}
                                                     virtualRow={virtualRow}
-                                                    measureElement={rowVirtualizer()!.measureElement}
+                                                    measureElement={rowVirtualizer.measureElement}
                                                 />
                                             );
                                         }}
@@ -599,7 +604,7 @@ function DataTableRow<TData>(props: DataTableRowProps<TData>): JSX.Element {
         >
             <For each={props.row.getVisibleCells()}>
                 {(cell) => {
-                    const { className: pinClasses, style: pinStyles } = getCellPinningStyles(cell.column);
+                    const pinning = createMemo(() => getCellPinningStyles(cell.column));
                     const isPinned = () => cell.column.getIsPinned();
 
                     return (
@@ -611,9 +616,9 @@ function DataTableRow<TData>(props: DataTableRowProps<TData>): JSX.Element {
                                 'group-[.row-selected]:group-hover:bg-row-selected-hover',
                                 'group-[&:not(.row-selected)]:group-hover:bg-table-hover',
                                 // Pinning: sticky + z-[10] (only when pinned)
-                                isPinned() && pinClasses,
+                                isPinned() && pinning().className,
                             )}
-                            style={pinStyles}
+                            style={pinning().style}
                             onClick={(e) => cell.column.id === 'select' && e.stopPropagation()}
                         >
                             {flexRender(cell.column.columnDef.cell, cell.getContext())}

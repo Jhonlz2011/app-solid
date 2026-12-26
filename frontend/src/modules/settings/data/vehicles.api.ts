@@ -3,15 +3,15 @@ import { throwApiError } from '@shared/utils/api-errors';
 import type { CarrierVehicleType, CompanyVehicleItemType } from '@app/schema/dto';
 
 export const vehiclesApi = {
-    list: async (): Promise<CompanyVehicleItemType[]> => {
-        const { data, error } = await api.settings.vehicles.get();
-        if (error) throwApiError(error);
+    list: async (signal?: AbortSignal): Promise<CompanyVehicleItemType[]> => {
+        const { data, error } = await api.settings.vehicles.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as CompanyVehicleItemType[];
     },
 
-    get: async (id: number): Promise<CompanyVehicleItemType> => {
-        const { data, error } = await api.settings.vehicles({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal): Promise<CompanyVehicleItemType> => {
+        const { data, error } = await api.settings.vehicles({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as CompanyVehicleItemType;
     },
 

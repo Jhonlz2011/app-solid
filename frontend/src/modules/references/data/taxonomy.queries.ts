@@ -42,7 +42,7 @@ export function useTaxonomyCategoriesSearch(
 
         return {
             queryKey: taxonomyKeys.categoriesSearch(q, lim),
-            queryFn: () => taxonomyApi.searchCategories(q, lim),
+            queryFn: ({ signal }) => taxonomyApi.searchCategories(q, lim, signal),
             enabled: q.length >= 1,
             staleTime: STALE_TIME.DAY,
             gcTime: GC_TIME.DEFAULT,
@@ -62,7 +62,7 @@ export function useTaxonomyCategoryAttributes(
 
         return {
             queryKey: taxonomyKeys.categoryAttributes(id ?? 0),
-            queryFn: () => taxonomyApi.getCategoryAttributes(id!),
+            queryFn: ({ signal }) => taxonomyApi.getCategoryAttributes(id!, signal),
             enabled: Boolean(id && id > 0),
             staleTime: STALE_TIME.DAY,
             gcTime: GC_TIME.DEFAULT,

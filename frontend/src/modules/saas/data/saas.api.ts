@@ -3,27 +3,27 @@ import { throwApiError } from '@shared/utils/api-errors';
 import type { UpgradePlanBodyType } from '@app/schema/backend';
 
 export const saasApi = {
-    getPlans: async () => {
-        const { data, error } = await api.saas.plans.get();
-        if (error) throwApiError(error);
+    getPlans: async (signal?: AbortSignal) => {
+        const { data, error } = await api.saas.plans.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
-    getAddons: async () => {
-        const { data, error } = await api.saas.addons.get();
-        if (error) throwApiError(error);
+    getAddons: async (signal?: AbortSignal) => {
+        const { data, error } = await api.saas.addons.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
-    getDocumentPacks: async () => {
-        const { data, error } = await api.saas['document-packs'].get();
-        if (error) throwApiError(error);
+    getDocumentPacks: async (signal?: AbortSignal) => {
+        const { data, error } = await api.saas['document-packs'].get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
-    getMySubscription: async () => {
-        const { data, error } = await api.saas.subscription.me.get();
-        if (error) throwApiError(error);
+    getMySubscription: async (signal?: AbortSignal) => {
+        const { data, error } = await api.saas.subscription.me.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data!;
     },
 

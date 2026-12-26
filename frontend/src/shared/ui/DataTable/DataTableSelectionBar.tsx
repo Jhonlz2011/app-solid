@@ -9,7 +9,7 @@
  * - Slot-based children for flexible action buttons
  * - Glassmorphism styling matching the app design system
  */
-import { Component, Show, JSX, createSignal, createEffect, on } from 'solid-js';
+import { Component, Show, JSX, createSignal, createEffect, on, onCleanup } from 'solid-js';
 import { CloseIcon } from '@icons/CloseIcon';
 import { cn } from '@shared/lib/utils';
 
@@ -103,11 +103,12 @@ export const DataTableSelectionBar: Component<DataTableSelectionBarProps> = (pro
         (hasSelection) => {
             if (hasSelection) {
                 setShouldRender(true);
-                requestAnimationFrame(() => setVisible(true));
+                const raf = requestAnimationFrame(() => setVisible(true));
+                onCleanup(() => cancelAnimationFrame(raf));
             } else {
                 setVisible(false);
                 const timer = setTimeout(() => setShouldRender(false), 200);
-                return () => clearTimeout(timer);
+                onCleanup(() => clearTimeout(timer));
             }
         }
     ));

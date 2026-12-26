@@ -12,7 +12,7 @@ export function useBrands(filters: () => BrandFilters) {
     const queryClient = useQueryClient();
     const query = createQuery(() => ({
         queryKey: brandKeys.list(filters()),
-        queryFn: () => brandsApi.list(filters()),
+        queryFn: ({ signal }) => brandsApi.list(filters(), signal),
         staleTime: STALE_TIME.SHORT,
         gcTime: GC_TIME.DEFAULT,
         placeholderData: keepPreviousData,
@@ -50,7 +50,7 @@ export function useBrands(filters: () => BrandFilters) {
 export function useBrand(id: () => number | null | undefined) {
     return createQuery(() => ({
         queryKey: brandKeys.detail(id() ?? 0),
-        queryFn: () => brandsApi.get(id()!),
+        queryFn: ({ signal }) => brandsApi.get(id()!, signal),
         enabled: Boolean(id() && id()! > 0),
         staleTime: STALE_TIME.MEDIUM,
         gcTime: GC_TIME.DEFAULT,
@@ -63,7 +63,7 @@ export function useBrand(id: () => number | null | undefined) {
 export function useBrandsList() {
     return createQuery(() => ({
         queryKey: brandKeys.allList(),
-        queryFn: () => brandsApi.listAll(),
+        queryFn: ({ signal }) => brandsApi.listAll(signal),
         staleTime: STALE_TIME.LONG,
         gcTime: GC_TIME.DEFAULT,
     }));

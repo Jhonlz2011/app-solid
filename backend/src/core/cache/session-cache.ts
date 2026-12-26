@@ -76,9 +76,11 @@ export async function purgeSessionsFromRedis(
           const ttl = await redis.ttl(activeListKey);
           if (ttl > 0) {
             await redis.set(activeListKey, JSON.stringify(remaining), 'EX', ttl);
-          } else {
-            await redis.set(activeListKey, JSON.stringify(remaining));
+          } else if (ttl === -1) {
+            // Key existed without expiry; enforce 7d TTL so it can never leak permanently
+            await redis.set(activeListKey, JSON.stringify(remaining), 'EX', SESSION_GEO_TTL_SECONDS);
           }
+          // ttl === -2 means key already expired/removed: skip writing
         } else {
           await redis.unlink(activeListKey);
         }

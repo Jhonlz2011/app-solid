@@ -40,6 +40,17 @@ if (typeof window !== 'undefined') {
     initBroadcast();
 }
 
+if (import.meta.hot) {
+    import.meta.hot.dispose(() => {
+        if (channel) {
+            channel.onmessage = null;
+            channel.close();
+        }
+        listeners.clear();
+        initialized = false;
+    });
+}
+
 /**
  * Emit an event to other tabs (and optionally locally)
  * Data is auto-sanitized via JSON serialization
@@ -106,4 +117,5 @@ export const BroadcastEvents = {
     AUTH_LOGIN: 'auth:login',
     AUTH_LOGOUT: 'auth:logout',
     EMAIL_VERIFIED: 'auth:email_verified',
+    SUBSCRIPTION_UPDATED: 'saas:subscription_updated',
 } as const;

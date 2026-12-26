@@ -10,6 +10,7 @@ import ErrorState from '@/shared/ui/display/ErrorState';
 import ConfirmDialog from '@overlay/ConfirmDialog';
 import { useUserSessions } from '../../data/users.queries';
 import { useRevokeUserSession } from '../../data/users.mutations';
+import { safeQueryData } from '@shared/utils/query-data';
 
 const UserSessionsTab: Component<{ userId: string }> = (props) => {
     const sessionsQuery = useUserSessions(() => props.userId);
@@ -17,7 +18,7 @@ const UserSessionsTab: Component<{ userId: string }> = (props) => {
     const [revoking, setRevoking] = createSignal<string | null>(null);
     const [confirmRevoke, setConfirmRevoke] = createSignal<string | null>(null);
 
-    const sessions = () => sessionsQuery.data ?? [];
+    const sessions = () => safeQueryData(sessionsQuery) ?? [];
     const isLoading = () => sessionsQuery.isLoading;
 
     // ── SSE: Real-time session updates (shared leak-safe hook) ──
@@ -59,7 +60,7 @@ const UserSessionsTab: Component<{ userId: string }> = (props) => {
                 </div>
             </Show>
 
-            <Show when={sessionsQuery.isError && !sessionsQuery.data}>
+            <Show when={sessionsQuery.isError && !safeQueryData(sessionsQuery)}>
                 <ErrorState size="sm" description="Error al cargar las sesiones" onRetry={() => sessionsQuery.refetch()} />
             </Show>
 

@@ -9,7 +9,7 @@ import { profileApi } from './profile.api';
 export function useProfile() {
     return createQuery(() => ({
         queryKey: profileKeys.me(),
-        queryFn: () => profileApi.getMe(),
+        queryFn: ({ signal }) => profileApi.getMe(signal),
         staleTime: STALE_TIME.MEDIUM,
         gcTime: GC_TIME.DEFAULT,
     }));
@@ -18,7 +18,7 @@ export function useProfile() {
 export function useMySessions() {
     return createQuery(() => ({
         queryKey: profileKeys.sessions(),
-        queryFn: () => profileApi.getMySessions(),
+        queryFn: ({ signal }) => profileApi.getMySessions(signal),
         staleTime: STALE_TIME.SHORT,
         gcTime: STALE_TIME.MEDIUM,
     }));

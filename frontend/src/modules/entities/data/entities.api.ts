@@ -12,7 +12,7 @@ export type AnyEntityEndpoint = typeof api.suppliers;
 
 export function createEntityApi(endpoint: AnyEntityEndpoint) {
     return {
-        list: async (params: EntityFilters) => {
+        list: async (params: EntityFilters, signal?: AbortSignal) => {
             const { data, error } = await endpoint.get({
                 query: {
                     cursor: params.cursor,
@@ -27,14 +27,15 @@ export function createEntityApi(endpoint: AnyEntityEndpoint) {
                     isActive: params.isActive?.join(','),
                     businessName: params.businessName?.join(','),
                 },
+                fetch: { signal },
             });
-            if (error) throwApiError(error);
+            if (error) throwApiError(error, signal);
             return data!;
         },
 
-        get: async (id: string) => {
-            const { data, error } = await endpoint({ id }).get();
-            if (error) throwApiError(error);
+        get: async (id: string, signal?: AbortSignal) => {
+            const { data, error } = await endpoint({ id }).get({ fetch: { signal } });
+            if (error) throwApiError(error, signal);
             return data!;
         },
 
@@ -65,8 +66,9 @@ export function createEntityApi(endpoint: AnyEntityEndpoint) {
             return data!;
         },
 
-        canDelete: async (id: string): Promise<EntityReferencesType> => {            const { data, error } = await endpoint({ id })['can-delete'].get();
-            if (error) throwApiError(error);
+        canDelete: async (id: string, signal?: AbortSignal): Promise<EntityReferencesType> => {
+            const { data, error } = await endpoint({ id })['can-delete'].get({ fetch: { signal } });
+            if (error) throwApiError(error, signal);
             return data!;
         },
     };

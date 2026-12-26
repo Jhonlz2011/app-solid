@@ -1,7 +1,8 @@
 import { Elysia, t } from 'elysia';
-import { db } from '../../core/db';
+import { withTenantContext } from '../../core/db';
 import { companies } from '@app/schema/tables';
 import { eq } from '@app/schema';
+import { canUploadStorageBytes, recordTenantStorageDelta } from '../saas/entitlements.service';
 import { tenantGuard } from '../../plugins/tenant-guard';
 import { rbac } from '../../plugins/rbac';
 import {
@@ -17,7 +18,8 @@ import { listProducts,getProduct, checkProductReferences, getProductFacets,
     generateSku,
     getVariantBySkuOrBarcode,
     } from './products.query.service'
-import { publicStorageService } from '../../core/storage';
+import { publicStorageService, resolveSafeR2Key } from '../../core/storage';
+import { DomainError } from '../../core/errors';
 import {
     ProductBodySchema,
     ProductUploadImagesBodySchema,
@@ -89,9 +91,11 @@ export const productRoutes = new Elysia({ prefix: '/products', tags: ['Products'
 
     // ─── OPTIMIZED PUBLIC PRODUCT IMAGES UPLOAD (R2 PUBLIC BUCKET) ───
     .post('/upload-images', async ({ body, currentCompanyId, set }) => {
-        const [company] = await db.select({ slug: companies.slug })
-            .from(companies).where(eq(companies.id, currentCompanyId)).limit(1);
-        const companySlug = company?.slug ?? 'default';
+        const companySlug = await withTenantContext({ companyId: currentCompanyId }, async (tx) => {
+            const [company] = await tx.select({ slug: companies.slug })
+                .from(companies).where(eq(companies.id, currentCompanyId)).limit(1);
+            return company?.slug ?? 'default';
+        });
 
         const files = Array.isArray(body.files) ? body.files : [body.files];
         if (!files || files.length === 0 || !files[0]) {
@@ -99,7 +103,14 @@ export const productRoutes = new Elysia({ prefix: '/products', tags: ['Products'
             return { message: 'No se enviaron archivos' };
         }
 
+        const totalRawBytes = files.reduce((sum, f) => sum + (f?.size ?? 0), 0);
+        const quota = await canUploadStorageBytes(currentCompanyId, totalRawBytes);
+        if (!quota.allowed) {
+            throw new DomainError(quota.reason || 'Espacio de almacenamiento insuficiente.', 403, { code: 'PLAN_LIMIT_EXCEEDED' });
+        }
+
         const urls: string[] = [];
+        let uploadedBytes = 0;
         const UPLOAD_BATCH_SIZE = 3;
         for (let i = 0; i < files.length; i += UPLOAD_BATCH_SIZE) {
             const batch = files.slice(i, i + UPLOAD_BATCH_SIZE);
@@ -109,10 +120,17 @@ export const productRoutes = new Elysia({ prefix: '/products', tags: ['Products'
                     return publicStorageService.optimizeAndUploadProductImage({
                         slug: companySlug,
                         rawFileBuffer: buffer,
+                        onUploadedBytes: (bytes) => { uploadedBytes += bytes; },
                     });
                 })
             );
             urls.push(...batchUrls);
+        }
+
+        if (uploadedBytes > 0) {
+            recordTenantStorageDelta(currentCompanyId, uploadedBytes).catch((err) =>
+                console.warn('[SaaS] Failed to record product image storage delta:', err)
+            );
         }
 
         return { urls };
@@ -122,9 +140,21 @@ export const productRoutes = new Elysia({ prefix: '/products', tags: ['Products'
     })
 
     // ─── DELETE PRODUCT IMAGE (R2 cleanup) ───────────────────────
-    .post('/delete-image', async ({ body }) => {
+    .post('/delete-image', async ({ body, currentCompanyId }) => {
         if (body.url) {
-            await publicStorageService.deleteObject(body.url);
+            const company = await withTenantContext({ companyId: currentCompanyId }, async (tx) => {
+                const [row] = await tx.select({ slug: companies.slug })
+                    .from(companies).where(eq(companies.id, currentCompanyId)).limit(1);
+                return row;
+            });
+            if (!company?.slug) {
+                throw new DomainError('Empresa no encontrada', 404);
+            }
+            const expectedPrefix = `t/${company.slug}/products/`;
+            if (!resolveSafeR2Key(body.url, expectedPrefix)) {
+                throw new DomainError('No tienes permiso para eliminar este recurso', 403, { code: 'FORBIDDEN' });
+            }
+            await publicStorageService.deleteObject(body.url, { expectedPrefix });
         }
         return { success: true };
     }, {

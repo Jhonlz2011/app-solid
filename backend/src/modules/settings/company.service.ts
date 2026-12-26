@@ -1,8 +1,9 @@
-import { db } from '../../core/db';
+import { db, withTenantContext } from '../../core/db';
 import { companies, organization } from '@app/schema/tables';
 import { eq } from '@app/schema';
 import { invalidateTenantCache } from '../../core/spa';
-import { NotFoundError } from '../../core/errors';
+import { NotFoundError, DomainError } from '../../core/errors';
+import { isHexColor, isSafeAssetUrl } from '@app/schema/utils';
 import type { CompanySettingsBodyType } from '@app/schema/backend';
 import { publicStorageService } from '../../core/storage';
 import { broadcastToTenant } from '../../core/sse/events';
@@ -66,38 +67,55 @@ function toCompanyUpdateData(data: CompanySettingsBodyType): Partial<typeof comp
 
 export const companyService = {
   getBranding: async (companyId: number) => {
-    const [company] = await db
-      .select(companyProjection)
-      .from(companies)
-      .where(eq(companies.id, companyId))
-      .limit(1);
+    return withTenantContext({ companyId }, async (tx) => {
+      const [company] = await tx
+        .select(companyProjection)
+        .from(companies)
+        .where(eq(companies.id, companyId))
+        .limit(1);
 
-    if (!company) {
-      throw new NotFoundError('Empresa no encontrada');
-    }
+      if (!company) {
+        throw new NotFoundError('Empresa no encontrada');
+      }
 
-    return company;
+      return company;
+    });
   },
 
   updateBranding: async (companyId: number, data: CompanySettingsBodyType) => {
-    // Fetch current image URLs for deferred delete comparison and organizationId/names for sync
-    const [currentCompany] = await db
-      .select({
-        logoUrl: companies.logo_url,
-        loginBgUrl: companies.login_bg_url,
-        organizationId: companies.organization_id,
-        tradeName: companies.trade_name,
-        businessName: companies.business_name,
-      })
-      .from(companies)
-      .where(eq(companies.id, companyId))
-      .limit(1);
-
-    if (!currentCompany) {
-      throw new NotFoundError('Empresa no encontrada');
+    // Reject unsafe asset URLs or invalid hex colors before persisting
+    if (data.primaryColor !== undefined && !isHexColor(data.primaryColor)) {
+      throw new DomainError('Color primario inválido (usa formato hexadecimal #RRGGBB)', 400, { code: 'VALIDATION_ERROR' });
+    }
+    if (data.themeColor !== undefined && !isHexColor(data.themeColor)) {
+      throw new DomainError('Color secundario inválido (usa formato hexadecimal #RRGGBB)', 400, { code: 'VALIDATION_ERROR' });
+    }
+    if (data.logoUrl !== undefined && data.logoUrl !== null && !isSafeAssetUrl(data.logoUrl)) {
+      throw new DomainError('URL de logo inválida o no permitida', 400, { code: 'VALIDATION_ERROR' });
+    }
+    if (data.loginBgUrl !== undefined && data.loginBgUrl !== null && !isSafeAssetUrl(data.loginBgUrl)) {
+      throw new DomainError('URL de fondo inválida o no permitida', 400, { code: 'VALIDATION_ERROR' });
     }
 
-    const updated = await db.transaction(async (tx) => {
+    // Fetch current image URLs for deferred delete comparison and organizationId/names for sync
+    const { currentCompany, updated } = await withTenantContext({ companyId }, async (tx) => {
+      const [existing] = await tx
+        .select({
+          slug: companies.slug,
+          logoUrl: companies.logo_url,
+          loginBgUrl: companies.login_bg_url,
+          organizationId: companies.organization_id,
+          tradeName: companies.trade_name,
+          businessName: companies.business_name,
+        })
+        .from(companies)
+        .where(eq(companies.id, companyId))
+        .limit(1);
+
+      if (!existing) {
+        throw new NotFoundError('Empresa no encontrada');
+      }
+
       const [updatedCompany] = await tx
         .update(companies)
         .set(toCompanyUpdateData(data))
@@ -111,12 +129,12 @@ export const companyService = {
       // Sincronización atómica con Better-Auth:
       // organization.name DEBE coincidir con Nombre Comercial (trade_name).
       // Si no existe trade_name, fallback a Razón Social (business_name).
-      if (currentCompany.organizationId) {
+      if (existing.organizationId) {
         const orgUpdateData: Partial<typeof organization.$inferInsert> = {};
 
         if (data.tradeName !== undefined || data.businessName !== undefined) {
-          const effectiveTradeName = data.tradeName !== undefined ? data.tradeName : currentCompany.tradeName;
-          const effectiveBusinessName = data.businessName !== undefined ? data.businessName : currentCompany.businessName;
+          const effectiveTradeName = data.tradeName !== undefined ? data.tradeName : existing.tradeName;
+          const effectiveBusinessName = data.businessName !== undefined ? data.businessName : existing.businessName;
 
           orgUpdateData.name = (effectiveTradeName && effectiveTradeName.trim().length > 0)
             ? effectiveTradeName.trim()
@@ -131,22 +149,33 @@ export const companyService = {
           await tx
             .update(organization)
             .set(orgUpdateData)
-            .where(eq(organization.id, currentCompany.organizationId));
+            .where(eq(organization.id, existing.organizationId));
         }
       }
 
-      return updatedCompany;
+      return { currentCompany: existing, updated: updatedCompany };
     });
 
-    // Deferred delete: only cleanup R2 objects when explicitly removed (set to null).
-    if (currentCompany.logoUrl && data.logoUrl === null) {
-      publicStorageService.deleteObject(currentCompany.logoUrl).catch((err) =>
+    // Deferred delete: clean up old R2 WebP when removed (null) OR replaced with a different URL.
+    const tenantPrefix = currentCompany.slug ? `t/${currentCompany.slug}/` : undefined;
+    if (
+      tenantPrefix &&
+      currentCompany.logoUrl &&
+      data.logoUrl !== undefined &&
+      data.logoUrl !== currentCompany.logoUrl
+    ) {
+      publicStorageService.deleteObject(currentCompany.logoUrl, { expectedPrefix: tenantPrefix }).catch((err) =>
         console.warn('[R2] Deferred logo delete failed:', err)
       );
     }
 
-    if (currentCompany.loginBgUrl && data.loginBgUrl === null) {
-      publicStorageService.deleteObject(currentCompany.loginBgUrl).catch((err) =>
+    if (
+      tenantPrefix &&
+      currentCompany.loginBgUrl &&
+      data.loginBgUrl !== undefined &&
+      data.loginBgUrl !== currentCompany.loginBgUrl
+    ) {
+      publicStorageService.deleteObject(currentCompany.loginBgUrl, { expectedPrefix: tenantPrefix }).catch((err) =>
         console.warn('[R2] Deferred login-bg delete failed:', err)
       );
     }

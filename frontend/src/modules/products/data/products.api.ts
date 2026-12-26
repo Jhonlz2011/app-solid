@@ -16,7 +16,7 @@ import type { ProductBodyType } from '@app/schema/dto';
 // =============================================================================
 
 export const productsApi = {
-    list: async (params: ProductFilters) => {
+    list: async (params: ProductFilters, signal?: AbortSignal) => {
         const { data, error } = await api.products.get({
             query: {
                 cursor: params.cursor,
@@ -31,14 +31,15 @@ export const productsApi = {
                 productType: params.productType?.join(','),
                 isActive: params.isActive?.join(','),
             },
+            fetch: { signal },
         });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
-    get: async (id: number) => {
-        const { data, error } = await api.products({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal) => {
+        const { data, error } = await api.products({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data!;
     },
 
@@ -81,9 +82,9 @@ export const productsApi = {
         return data!;
     },
 
-    canDelete: async (id: number): Promise<ProductReferences> => {
-        const { data, error } = await api.products({ id })['can-delete'].get();
-        if (error) throwApiError(error);
+    canDelete: async (id: number, signal?: AbortSignal): Promise<ProductReferences> => {
+        const { data, error } = await api.products({ id })['can-delete'].get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as ProductReferences;
     },
 

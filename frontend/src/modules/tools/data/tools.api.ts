@@ -19,15 +19,15 @@ export type {
 };
 
 export const toolsApi = {
-    list: async (query?: ToolLoanQueryType): Promise<ToolLoanNode[]> => {
-        const { data, error } = await api['tool-loans'].get({ query: query as any });
-        if (error) throwApiError(error);
+    list: async (query?: ToolLoanQueryType, signal?: AbortSignal): Promise<ToolLoanNode[]> => {
+        const { data, error } = await api['tool-loans'].get({ query: query as any, fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data as unknown as ToolLoanNode[]) || [];
     },
 
-    get: async (id: number): Promise<ToolLoanDetail> => {
-        const { data, error } = await api['tool-loans']({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal): Promise<ToolLoanDetail> => {
+        const { data, error } = await api['tool-loans']({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as unknown as ToolLoanDetail;
     },
 
@@ -43,9 +43,9 @@ export const toolsApi = {
         return data as unknown as ToolLoanDetail;
     },
 
-    getCustody: async (employeeId: string): Promise<EmployeeCustodySummary> => {
-        const { data, error } = await api['tool-loans'].custody({ employeeId }).get();
-        if (error) throwApiError(error);
+    getCustody: async (employeeId: string, signal?: AbortSignal): Promise<EmployeeCustodySummary> => {
+        const { data, error } = await api['tool-loans'].custody({ employeeId }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as unknown as EmployeeCustodySummary;
     },
 };

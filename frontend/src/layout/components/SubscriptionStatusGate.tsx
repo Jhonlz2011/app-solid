@@ -1,4 +1,5 @@
 import { Component, Show, createMemo } from 'solid-js';
+import { Link } from '@tanstack/solid-router';
 import { useQueryClient } from '@tanstack/solid-query';
 import { toast } from 'solid-sonner';
 import { useAuth, actions as authActions } from '@modules/auth/store/auth.store';
@@ -75,12 +76,13 @@ export const SubscriptionBanner: Component = () => {
                             </Show>
                         </p>
                     </div>
-                    <a
-                        href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Activar suscripción ${planLabel()}`)}`}
+                    <Link
+                        to="/settings/billing"
+                        preload="intent"
                         class="text-xs font-semibold text-primary hover:underline shrink-0"
                     >
-                        Activar plan
-                    </a>
+                        Gestionar plan
+                    </Link>
                 </div>
             </Show>
 
@@ -105,12 +107,13 @@ export const SubscriptionBanner: Component = () => {
                             </span>
                         </p>
                     </div>
-                    <a
-                        href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`Regularizar pago — ${planLabel()}`)}`}
+                    <Link
+                        to="/settings/billing"
+                        preload="intent"
                         class="text-xs font-semibold underline hover:opacity-80 shrink-0"
                     >
-                        Contactar soporte
-                    </a>
+                        Ver suscripción
+                    </Link>
                 </div>
             </Show>
         </>

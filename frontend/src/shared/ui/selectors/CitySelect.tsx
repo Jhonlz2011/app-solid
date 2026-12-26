@@ -2,6 +2,7 @@ import { Component, Show, createSignal, createEffect, onCleanup, on } from 'soli
 import { Autocomplete } from '@form/Autocomplete';
 import { useGeoNamesCities, type GeoNameCity } from '@shared/hooks/useGeoNamesCities';
 import type { FieldLike } from '@shared/ui/form/form.types';
+import { safeQueryData } from '@shared/utils/query-data';
 
 export interface CitySelectProps {
     value: string;
@@ -80,7 +81,7 @@ export const CitySelect: Component<CitySelectProps> = (props) => {
                 value={localQuery()}
                 onInputChange={handleInputChange}
                 onSearchAction={handleSearchAction}
-                options={cities.data ?? []}
+                options={safeQueryData(cities) ?? []}
                 optionValue={(c) => c.ciudad}
                 optionLabel={(c) => c.ciudad}
                 onSelect={handleSelect}

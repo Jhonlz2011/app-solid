@@ -79,9 +79,11 @@ export const TenantHandoffRequestResponseSchema = Type.Object({
     expiresInSeconds: Type.Number(),
 });
 
-export const TenantHandoffConsumeQuerySchema = Type.Object({
+export const TenantHandoffConsumeBodySchema = Type.Object({
     ticket: Type.String({ minLength: 1 }),
 });
+
+export const TenantHandoffConsumeQuerySchema = TenantHandoffConsumeBodySchema;
 
 export const TenantHandoffConsumeResponseSchema = Type.Object({
     organizationId: Type.String(),

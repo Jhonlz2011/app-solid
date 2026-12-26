@@ -10,7 +10,7 @@ import { warehouseKeys } from './warehouses.keys';
 export function useWarehousesList() {
     return createQuery(() => ({
         queryKey: warehouseKeys.warehouses,
-        queryFn: () => warehousesApi.list(),
+        queryFn: ({ signal }) => warehousesApi.list(signal),
         staleTime: STALE_TIME.LONG,
         gcTime: GC_TIME.DEFAULT,
     }));

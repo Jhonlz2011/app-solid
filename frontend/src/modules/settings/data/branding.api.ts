@@ -8,9 +8,9 @@ import type { CropCoordinates } from '@app/schema/dto';
  * Branding API wrappers.
  */
 export const brandingApi = {
-    get: async (): Promise<CompanySettingsFormData> => {
-        const { data, error } = await api.settings.company.get();
-        if (error) throwApiError(error);
+    get: async (signal?: AbortSignal): Promise<CompanySettingsFormData> => {
+        const { data, error } = await api.settings.company.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as CompanySettingsFormData;
     },
 

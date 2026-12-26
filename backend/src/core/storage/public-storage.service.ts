@@ -20,6 +20,87 @@ const MAX_BG_SIZE = 10 * 1024 * 1024; // 10MB
 const MAX_INPUT_PIXELS = 40_000_000;
 const DATA_IMAGE_BASE64_RE = /^data:image\/(?:jpeg|jpg|png|webp|gif|avif);base64,([A-Za-z0-9+/=\s]+)$/i;
 
+/**
+ * Validates and extracts a safe R2 object key from a public CDN URL.
+ * Enforces exact CDN origin, rejects path traversal/null bytes/backslashes/malformed encodings,
+ * and optionally enforces a strict normalized tenant/resource prefix (e.g. `t/{slug}/products/`).
+ */
+export function resolveSafeR2Key(url: string, expectedPrefix?: string): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmedUrl = url.trim();
+  if (!trimmedUrl) return null;
+
+  // Reject raw backslashes, null bytes, encoded traversal/backslashes, or raw dot-dot segments
+  // BEFORE new URL() silently normalizes `\` -> `/` or collapses `..`.
+  const rawBeforeQuery = trimmedUrl.split(/[?#]/, 1)[0];
+  if (
+    trimmedUrl.includes('\\') ||
+    trimmedUrl.includes('\0') ||
+    /%5c|%00/i.test(rawBeforeQuery) ||
+    rawBeforeQuery.includes('/../') ||
+    rawBeforeQuery.endsWith('/..') ||
+    /\/%2e%2e(\/|$)/i.test(rawBeforeQuery)
+  ) {
+    return null;
+  }
+
+  const rawCdnUrl = (env.NEXT_PUBLIC_CDN_URL || 'https://cdn.zelys.app').trim();
+  let cdnBase: URL;
+  let targetUrl: URL;
+  try {
+    cdnBase = new URL(rawCdnUrl);
+    targetUrl = new URL(trimmedUrl);
+  } catch {
+    return null;
+  }
+
+  if (targetUrl.origin !== cdnBase.origin) return null;
+
+  const basePath = cdnBase.pathname.endsWith('/') ? cdnBase.pathname : `${cdnBase.pathname}/`;
+  if (!targetUrl.pathname.startsWith(basePath)) return null;
+
+  const rawKey = targetUrl.pathname.slice(basePath.length);
+  if (!rawKey) return null;
+
+  let decodedKey: string;
+  try {
+    decodedKey = decodeURIComponent(rawKey);
+  } catch {
+    return null;
+  }
+
+  if (
+    !decodedKey ||
+    decodedKey.startsWith('/') ||
+    decodedKey.includes('\0') ||
+    decodedKey.includes('\\') ||
+    decodedKey.includes('//')
+  ) {
+    return null;
+  }
+
+  const segments = decodedKey.split('/');
+  if (segments.some((seg) => !seg || seg === '.' || seg === '..')) {
+    return null;
+  }
+
+  if (expectedPrefix !== undefined) {
+    const normalizedPrefix = expectedPrefix.trim();
+    if (
+      !normalizedPrefix ||
+      normalizedPrefix.startsWith('/') ||
+      normalizedPrefix.includes('\0') ||
+      normalizedPrefix.includes('\\') ||
+      normalizedPrefix.includes('..') ||
+      !decodedKey.startsWith(normalizedPrefix)
+    ) {
+      return null;
+    }
+  }
+
+  return decodedKey;
+}
+
 function isPublicR2Configured(): boolean {
   return Boolean(
     env.R2_ENDPOINT_PUBLIC &&
@@ -50,7 +131,15 @@ async function uploadPublicWebp(key: string, buffer: Buffer): Promise<string> {
 }
 
 export const publicStorageService = {
-  optimizeAndUploadLogo: async ({ slug, rawFileBuffer }: { slug: string; rawFileBuffer: Buffer }) => {
+  optimizeAndUploadLogo: async ({
+    slug,
+    rawFileBuffer,
+    onUploadedBytes,
+  }: {
+    slug: string;
+    rawFileBuffer: Buffer;
+    onUploadedBytes?: (bytes: number) => void;
+  }) => {
     if (rawFileBuffer.length > MAX_LOGO_SIZE) {
       throw new DomainError('El archivo del logo excede el límite de 5MB', 400, { code: 'VALIDATION_ERROR' });
     }
@@ -70,7 +159,9 @@ export const publicStorageService = {
     }
 
     const key = `t/${slug}/logo-${Date.now()}.webp`;
-    return uploadPublicWebp(key, optimizedBuffer);
+    const url = await uploadPublicWebp(key, optimizedBuffer);
+    onUploadedBytes?.(optimizedBuffer.length);
+    return url;
   },
 
   optimizeAndUploadLoginBg: async ({
@@ -78,11 +169,13 @@ export const publicStorageService = {
     rawFileBuffer,
     crop,
     transforms,
+    onUploadedBytes,
   }: {
     slug: string;
     rawFileBuffer: Buffer;
     crop?: { left: number; top: number; width: number; height: number };
     transforms?: { rotate?: number; flipX?: boolean; flipY?: boolean };
+    onUploadedBytes?: (bytes: number) => void;
   }) => {
     if (rawFileBuffer.length > MAX_BG_SIZE) {
       throw new DomainError('La imagen de fondo excede el límite de 10MB', 400, { code: 'VALIDATION_ERROR' });
@@ -121,10 +214,20 @@ export const publicStorageService = {
     }
 
     const key = `t/${slug}/login-bg-${Date.now()}.webp`;
-    return uploadPublicWebp(key, optimizedBuffer);
+    const url = await uploadPublicWebp(key, optimizedBuffer);
+    onUploadedBytes?.(optimizedBuffer.length);
+    return url;
   },
 
-  optimizeAndUploadProductImage: async ({ slug, rawFileBuffer }: { slug: string; rawFileBuffer: Buffer }) => {
+  optimizeAndUploadProductImage: async ({
+    slug,
+    rawFileBuffer,
+    onUploadedBytes,
+  }: {
+    slug: string;
+    rawFileBuffer: Buffer;
+    onUploadedBytes?: (bytes: number) => void;
+  }) => {
     if (rawFileBuffer.length > MAX_BG_SIZE) {
       throw new DomainError('La imagen excede el límite de 10MB', 400, { code: 'VALIDATION_ERROR' });
     }
@@ -147,7 +250,9 @@ export const publicStorageService = {
 
     const randomSuffix = Bun.randomUUIDv7().slice(-12);
     const key = `t/${slug}/products/${Date.now()}-${randomSuffix}.webp`;
-    return uploadPublicWebp(key, optimizedBuffer);
+    const url = await uploadPublicWebp(key, optimizedBuffer);
+    onUploadedBytes?.(optimizedBuffer.length);
+    return url;
   },
 
   /**
@@ -236,14 +341,22 @@ export const publicStorageService = {
     }
   },
 
-  deleteObject: async (url: string) => {
-    const cdnUrl = env.NEXT_PUBLIC_CDN_URL;
-    if (!url || !url.startsWith(cdnUrl)) return;
-    const key = url.replace(`${cdnUrl}/`, '').split('?')[0];
+  deleteObject: async (url: string, options?: { expectedPrefix?: string }): Promise<boolean> => {
+    const key = resolveSafeR2Key(url, options?.expectedPrefix);
+    if (!key) {
+      if (url?.trim()) {
+        console.warn('[R2] Rejected unsafe or cross-tenant deleteObject URL:', {
+          expectedPrefix: options?.expectedPrefix,
+        });
+      }
+      return false;
+    }
     try {
       await r2Client.delete(key);
+      return true;
     } catch (err) {
       console.warn('[R2] Failed to delete object:', key, err);
+      return false;
     }
   },
 };

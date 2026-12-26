@@ -9,7 +9,7 @@ import { uomKeys } from './uom.keys';
 export function useUomList() {
     return createQuery(() => ({
         queryKey: uomKeys.all,
-        queryFn: () => uomApi.list(),
+        queryFn: ({ signal }) => uomApi.list(signal),
         staleTime: STALE_TIME.LONG,
         gcTime: GC_TIME.DEFAULT,
     }));
@@ -26,7 +26,7 @@ export function useUom(id: () => number | null | undefined) {
         const uomId = id();
         return {
             queryKey: uomKeys.detail(uomId ?? 0),
-            queryFn: () => uomApi.get(uomId!),
+            queryFn: ({ signal }: { signal: AbortSignal }) => uomApi.get(uomId!, signal),
             enabled: Boolean(uomId && uomId > 0),
             placeholderData: () => {
                 const list = qc.getQueryData<UomItem[]>(uomKeys.all);
@@ -45,7 +45,7 @@ export function useUom(id: () => number | null | undefined) {
 export function useCheckUomReferences(id: () => number | null | undefined, enabled: () => boolean) {
     return createQuery(() => ({
         queryKey: uomKeys.references(id() ?? 0),
-        queryFn: () => uomApi.checkReferences(id()!),
+        queryFn: ({ signal }) => uomApi.checkReferences(id()!, signal),
         enabled: enabled() && Boolean(id()),
         staleTime: 0,
         gcTime: GC_TIME.PREFLIGHT,

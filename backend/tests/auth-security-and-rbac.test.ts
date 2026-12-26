@@ -20,6 +20,14 @@ import {
   canUploadFile,
 } from '../src/modules/saas/entitlements.service';
 import { cacheService } from '../src/core/cache';
+import {
+  clients,
+  addToRoomIndex,
+  broadcastLocal,
+  closeAllSseClients,
+  enforcePerUserSseCap,
+  MAX_SSE_CONNECTIONS_PER_USER,
+} from '../src/core/sse';
 import { ALL_SAAS_PLAN_IDS, SAAS_PLAN_IDS } from '@app/schema/enums';
 import { SAAS_PLANS } from '../src/seeds/saas-seed-data';
 
@@ -369,10 +377,18 @@ describe('MFA Step-Up zero-PG verification & SSE cookie-only auth', () => {
   });
 
   it('rejects SSE connections that pass ?token= in URL without a valid session cookie', async () => {
-    const res = await apiApp.handle(
-      new Request('http://localhost/api/sse?token=fake-secret-session-token&slug=acme'),
-    );
-    expect(res.status).toBe(401);
+    const sendSpy = spyOn(redis, 'send').mockImplementation((async (cmd: string) => {
+      if (cmd === 'EVAL') return [1, 29, 0];
+      return 'OK';
+    }) as typeof redis.send);
+    try {
+      const res = await apiApp.handle(
+        new Request('http://localhost/api/sse?token=fake-secret-session-token&slug=acme'),
+      );
+      expect(res.status).toBe(401);
+    } finally {
+      sendSpy.mockRestore();
+    }
   });
 });
 
@@ -601,6 +617,167 @@ describe('Elysia rootApp vs Better Auth GET routing & internal SPA guard', () =>
       expect(sriRes.limit).toBe(-1);
     } finally {
       cacheSpy.mockRestore();
+    }
+  });
+});
+
+describe('Phase 1 P0 hardening: Better Auth config, /api/entities RBAC, and SSE caps/backpressure', () => {
+  it('configures Better Auth with zelys cookiePrefix, 900s freshAge, and disabled cookieCache', () => {
+    expect(auth.options.advanced?.cookiePrefix).toBe('zelys');
+    expect(auth.options.session?.freshAge).toBe(900);
+    expect((auth.options.session as Record<string, unknown> | undefined)?.cookieCache).toBeUndefined();
+  });
+
+  it('blocks /api/entities/* with 403 when caller lacks required entity permissions', async () => {
+    const getSessionSpy = spyOn(auth.api, 'getSession').mockResolvedValue({
+      user: {
+        id: 'user-no-perms',
+        email: 'noperm@zelys.app',
+        name: 'No Perms',
+        emailVerified: true,
+        isActive: true,
+        mustChangePassword: false,
+        twoFactorEnabled: false,
+      },
+      session: {
+        id: 'sess-no-perms',
+        userId: 'user-no-perms',
+        token: 'tok-no-perms',
+        activeOrganizationId: 'org-no-perms',
+      },
+    } as any);
+
+    const redisGetSpy = spyOn(redis, 'get').mockImplementation((async (key: string) => {
+      if (key === 'auth:user_flags:user-no-perms') {
+        return JSON.stringify({
+          isActive: true,
+          emailVerified: true,
+          mustChangePassword: false,
+          twoFactorEnabled: false,
+        });
+      }
+      if (key === 'org_to_company:org-no-perms') return '42';
+      if (key === 'auth:member:org-no-perms:user-no-perms') {
+        return JSON.stringify({ status: 'ACTIVE', entityId: null });
+      }
+      if (key === 'rbac:auth_ctx:user-no-perms:42') {
+        return JSON.stringify({ roles: ['custom_empty'], permissions: [], maxPriority: 1 });
+      }
+      return null;
+    }) as typeof redis.get);
+
+    const redisSendSpy = spyOn(redis, 'send').mockImplementation((async (cmd: string) => {
+      if (cmd === 'EVAL') return [1, 99, 0];
+      return 'OK';
+    }) as typeof redis.send);
+
+    const cacheGetSpy = spyOn(cacheService, 'get').mockImplementation((async (key: string) => {
+      if (key === 'rbac:auth_ctx:user-no-perms:42') {
+        return { roles: ['custom_empty'], permissions: [], maxPriority: 1 };
+      }
+      if (key === 'tenant:entitlements:42') {
+        return {
+          companyId: 42,
+          planId: 'pro_monthly',
+          planName: 'Pro',
+          planInterval: 'MONTHLY',
+          status: 'ACTIVE',
+          currentPeriodStart: new Date().toISOString(),
+          currentPeriodEnd: null,
+          gracePeriodEndsAt: null,
+          features: { 'modules.clients': true, 'modules.suppliers': true, 'modules.employees': true },
+          sriDocumentsLimit: -1,
+          sriInterval: 'MONTHLY',
+          maxUsers: 10,
+          hasFreeAccountantSeat: true,
+          maxPosRegisters: 2,
+          maxStorageGb: 5,
+        };
+      }
+      return null;
+    }) as typeof cacheService.get);
+
+    try {
+      const endpoints = [
+        { method: 'GET', path: '/api/entities' },
+        { method: 'GET', path: '/api/entities/lookup/0990000001001' },
+        { method: 'GET', path: '/api/entities/departments' },
+        { method: 'POST', path: '/api/entities/departments', body: { name: 'IT' } },
+        { method: 'GET', path: '/api/entities/job-titles' },
+        { method: 'POST', path: '/api/entities/job-titles', body: { name: 'Dev' } },
+      ];
+
+      for (const ep of endpoints) {
+        const res = await apiApp.handle(
+          new Request(`https://api.zelys.app${ep.path}`, {
+            method: ep.method,
+            headers: {
+              host: 'api.zelys.app',
+              'content-type': 'application/json',
+            },
+            body: ep.body ? JSON.stringify(ep.body) : undefined,
+          }),
+        );
+        expect(res.status).toBe(403);
+      }
+    } finally {
+      getSessionSpy.mockRestore();
+      redisGetSpy.mockRestore();
+      redisSendSpy.mockRestore();
+      cacheGetSpy.mockRestore();
+    }
+  });
+
+  it('enforces per-user SSE connection cap, drops backpressured clients, and closes all clients cleanly', () => {
+    closeAllSseClients();
+    try {
+      const closedIds: string[] = [];
+      const userId = 'sse-cap-user';
+
+      for (let i = 0; i < MAX_SSE_CONNECTIONS_PER_USER; i++) {
+        const id = `${userId}:c-${i}`;
+        const controller = {
+          desiredSize: 1,
+          enqueue: () => {},
+          close: () => { closedIds.push(id); },
+        } as unknown as ReadableStreamDefaultController<string>;
+        const rooms = new Set([`user:${userId}`]);
+        clients.set(id, { controller, rooms, userId, companyId: null, connectedAt: 1000 + i });
+        addToRoomIndex(id, `user:${userId}`);
+      }
+
+      // Evict oldest when cap is reached
+      const evicted = enforcePerUserSseCap(userId);
+      expect(evicted).toBe(1);
+      expect(closedIds).toEqual([`${userId}:c-0`]);
+      expect(clients.has(`${userId}:c-0`)).toBe(false);
+      expect(clients.size).toBe(MAX_SSE_CONNECTIONS_PER_USER - 1);
+
+      // Backpressured client is disconnected on broadcastLocal
+      const stalledId = `${userId}:stalled`;
+      let stalledClosed = false;
+      clients.set(stalledId, {
+        controller: {
+          desiredSize: 0,
+          enqueue: () => { throw new Error('Should not enqueue to backpressured controller'); },
+          close: () => { stalledClosed = true; },
+        } as unknown as ReadableStreamDefaultController<string>,
+        rooms: new Set([`user:${userId}`]),
+        userId,
+        companyId: null,
+        connectedAt: 9999,
+      });
+      addToRoomIndex(stalledId, `user:${userId}`);
+
+      broadcastLocal('test:event', { ok: true }, `user:${userId}`);
+      expect(stalledClosed).toBe(true);
+      expect(clients.has(stalledId)).toBe(false);
+
+      // closeAllSseClients tears down remaining streams and room index
+      closeAllSseClients();
+      expect(clients.size).toBe(0);
+    } finally {
+      closeAllSseClients();
     }
   });
 });

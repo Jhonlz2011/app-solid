@@ -74,7 +74,8 @@ export const GlobalSearchPalette: Component = () => {
     // 3. ENFOCAR AUTOMÁTICAMENTE EL INPUT AL ABRIR LA PALETA
     createEffect(() => {
         if (isSearchOpen() && searchInputRef) {
-            setTimeout(() => searchInputRef?.focus(), 50);
+            const focusTimer = setTimeout(() => searchInputRef?.focus(), 50);
+            onCleanup(() => clearTimeout(focusTimer));
         } else {
             setSearchQuery('');
         }

@@ -24,7 +24,7 @@ export const authApi = {
         return data!;
     },
     consumeTenantHandoff: async (ticket: string) => {
-        const { data, error } = await api.tenants.handoff.consume.get({ query: { ticket } });
+        const { data, error } = await api.tenants.handoff.consume.post({ ticket });
         if (error) throwApiError(error);
         return data!;
     },

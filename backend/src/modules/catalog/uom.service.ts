@@ -1,5 +1,5 @@
 import { and, eq, or, sql, asc, desc, isNull } from '@app/schema';
-import { db } from '../../core/db';
+import { db, withTenantContext } from '../../core/db';
 import { uom } from '@app/schema/tables';
 import { DomainError } from '../../core/errors';
 import { cacheService } from '../../core/cache';
@@ -18,9 +18,11 @@ export const uomService = {
      */
     async listUoms(companyId: number): Promise<UomItem[]> {
         return cacheService.getOrSet(`uom:c${companyId}:catalog`, async () => {
-            return db.select().from(uom)
-                .where(or(isNull(uom.company_id), eq(uom.company_id, companyId))!)
-                .orderBy(desc(uom.is_system), asc(uom.code));
+            return withTenantContext({ companyId }, async (tx) => {
+                return tx.select().from(uom)
+                    .where(or(isNull(uom.company_id), eq(uom.company_id, companyId))!)
+                    .orderBy(desc(uom.is_system), asc(uom.code));
+            });
         }, 3600);
     },
 
@@ -28,13 +30,15 @@ export const uomService = {
      * Get a single UOM by id (accessible if system UOM or owned by company).
      */
     async getById(id: number, companyId: number): Promise<UomItem> {
-        const [item] = await db.select().from(uom)
-            .where(and(
-                eq(uom.id, id),
-                or(isNull(uom.company_id), eq(uom.company_id, companyId))!
-            ));
-        if (!item) throw new DomainError('Unidad no encontrada', 404);
-        return item;
+        return withTenantContext({ companyId }, async (tx) => {
+            const [item] = await tx.select().from(uom)
+                .where(and(
+                    eq(uom.id, id),
+                    or(isNull(uom.company_id), eq(uom.company_id, companyId))!
+                ));
+            if (!item) throw new DomainError('Unidad no encontrada', 404);
+            return item;
+        });
     },
 
     /**
@@ -44,26 +48,29 @@ export const uomService = {
     async create(data: UomBodyType, companyId: number, clientId?: string): Promise<UomItem> {
         const codeUpper = data.code.toUpperCase();
 
-        // Check global uniqueness: system UOM codes can't be shadowed
-        const existingSystem = await db.select().from(uom)
-            .where(and(eq(uom.code, codeUpper), isNull(uom.company_id)));
-        if (existingSystem.length) throw new DomainError('Este código ya existe como unidad del sistema', 409);
+        const created = await withTenantContext({ companyId }, async (tx) => {
+            // Check global uniqueness: system UOM codes can't be shadowed
+            const existingSystem = await tx.select().from(uom)
+                .where(and(eq(uom.code, codeUpper), isNull(uom.company_id)));
+            if (existingSystem.length) throw new DomainError('Este código ya existe como unidad del sistema', 409);
 
-        // Check tenant uniqueness
-        const existingTenant = await db.select().from(uom)
-            .where(and(eq(uom.code, codeUpper), eq(uom.company_id, companyId)));
-        if (existingTenant.length) throw new DomainError('Ya existe una unidad con este código en tu empresa', 409);
+            // Check tenant uniqueness
+            const existingTenant = await tx.select().from(uom)
+                .where(and(eq(uom.code, codeUpper), eq(uom.company_id, companyId)));
+            if (existingTenant.length) throw new DomainError('Ya existe una unidad con este código en tu empresa', 409);
 
-        const [created] = await db.insert(uom).values({
-            code: codeUpper,
-            name: data.name,
-            uom_group: data.uom_group,
-            base_factor: data.base_factor ? String(data.base_factor) : null,
-            company_id: companyId,
-            is_system: false,
-        }).returning();
+            const [row] = await tx.insert(uom).values({
+                code: codeUpper,
+                name: data.name,
+                uom_group: data.uom_group,
+                base_factor: data.base_factor ? String(data.base_factor) : null,
+                company_id: companyId,
+                is_system: false,
+            }).returning();
+            return row;
+        });
 
-        await cacheService.invalidate(`uom:c${companyId}:*`);
+        await cacheService.del(`uom:c${companyId}:catalog`);
         broadcastToTenant(
             companyId,
             RealtimeEvents.ENTITY.CREATED,
@@ -79,24 +86,27 @@ export const uomService = {
      * Only allows updates to the tenant's own UOMs.
      */
     async update(id: number, data: UomUpdateType, companyId: number, clientId?: string): Promise<UomItem> {
-        // Fetch the UOM first to check ownership and system flag
-        const [existing] = await db.select().from(uom).where(eq(uom.id, id));
-        if (!existing) throw new DomainError('Unidad no encontrada', 404);
-        if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser modificadas', 403);
-        if (existing.company_id !== companyId) throw new DomainError('No tienes permisos para modificar esta unidad', 403);
+        const updated = await withTenantContext({ companyId }, async (tx) => {
+            // Fetch the UOM first to check ownership and system flag
+            const [existing] = await tx.select().from(uom).where(eq(uom.id, id));
+            if (!existing) throw new DomainError('Unidad no encontrada', 404);
+            if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser modificadas', 403);
+            if (existing.company_id !== companyId) throw new DomainError('No tienes permisos para modificar esta unidad', 403);
 
-        const updateData: Record<string, unknown> = { updated_at: new Date() };
-        if (data.name !== undefined) updateData.name = data.name;
-        if (data.uom_group !== undefined) updateData.uom_group = data.uom_group;
-        if (data.base_factor !== undefined) updateData.base_factor = data.base_factor ? String(data.base_factor) : null;
-        if (data.is_active !== undefined) updateData.is_active = data.is_active;
+            const updateData: Record<string, unknown> = { updated_at: new Date() };
+            if (data.name !== undefined) updateData.name = data.name;
+            if (data.uom_group !== undefined) updateData.uom_group = data.uom_group;
+            if (data.base_factor !== undefined) updateData.base_factor = data.base_factor ? String(data.base_factor) : null;
+            if (data.is_active !== undefined) updateData.is_active = data.is_active;
 
-        const [updated] = await db.update(uom)
-            .set(updateData as any)
-            .where(and(eq(uom.id, id), eq(uom.company_id, companyId)))
-            .returning();
+            const [row] = await tx.update(uom)
+                .set(updateData as any)
+                .where(and(eq(uom.id, id), eq(uom.company_id, companyId)))
+                .returning();
+            return row;
+        });
 
-        await cacheService.invalidate(`uom:c${companyId}:*`);
+        await cacheService.del(`uom:c${companyId}:catalog`);
         broadcastToTenant(
             companyId,
             RealtimeEvents.ENTITY.UPDATED,
@@ -111,17 +121,20 @@ export const uomService = {
      * BLOCKS deactivation of system UOMs.
      */
     async deactivate(id: number, companyId: number, clientId?: string): Promise<UomItem> {
-        const [existing] = await db.select().from(uom).where(eq(uom.id, id));
-        if (!existing) throw new DomainError('Unidad no encontrada', 404);
-        if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser desactivadas', 403);
-        if (existing.company_id !== companyId) throw new DomainError('No tienes permisos', 403);
+        const updated = await withTenantContext({ companyId }, async (tx) => {
+            const [existing] = await tx.select().from(uom).where(eq(uom.id, id));
+            if (!existing) throw new DomainError('Unidad no encontrada', 404);
+            if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser desactivadas', 403);
+            if (existing.company_id !== companyId) throw new DomainError('No tienes permisos', 403);
 
-        const [updated] = await db.update(uom)
-            .set({ is_active: false, updated_at: new Date() })
-            .where(and(eq(uom.id, id), eq(uom.company_id, companyId)))
-            .returning();
+            const [row] = await tx.update(uom)
+                .set({ is_active: false, updated_at: new Date() })
+                .where(and(eq(uom.id, id), eq(uom.company_id, companyId)))
+                .returning();
+            return row;
+        });
 
-        await cacheService.invalidate(`uom:c${companyId}:*`);
+        await cacheService.del(`uom:c${companyId}:catalog`);
         broadcastToTenant(
             companyId,
             RealtimeEvents.ENTITY.UPDATED,
@@ -135,17 +148,20 @@ export const uomService = {
      * Restore a soft-deleted UOM back to active.
      */
     async restore(id: number, companyId: number, clientId?: string): Promise<UomItem> {
-        const [existing] = await db.select().from(uom).where(eq(uom.id, id));
-        if (!existing) throw new DomainError('Unidad no encontrada', 404);
-        if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser modificadas', 403);
-        if (existing.company_id !== companyId) throw new DomainError('No tienes permisos', 403);
+        const updated = await withTenantContext({ companyId }, async (tx) => {
+            const [existing] = await tx.select().from(uom).where(eq(uom.id, id));
+            if (!existing) throw new DomainError('Unidad no encontrada', 404);
+            if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser modificadas', 403);
+            if (existing.company_id !== companyId) throw new DomainError('No tienes permisos', 403);
 
-        const [updated] = await db.update(uom)
-            .set({ is_active: true, updated_at: new Date() })
-            .where(and(eq(uom.id, id), eq(uom.company_id, companyId)))
-            .returning();
+            const [row] = await tx.update(uom)
+                .set({ is_active: true, updated_at: new Date() })
+                .where(and(eq(uom.id, id), eq(uom.company_id, companyId)))
+                .returning();
+            return row;
+        });
 
-        await cacheService.invalidate(`uom:c${companyId}:*`);
+        await cacheService.del(`uom:c${companyId}:catalog`);
         broadcastToTenant(
             companyId,
             RealtimeEvents.ENTITY.UPDATED,
@@ -168,32 +184,36 @@ export const uomService = {
      *   purchase_quote_items.purchase_uom → quoteItems
      */
     async checkReferences(id: number, companyId?: number): Promise<UomReferencesResponseType> {
-        /** Safe count — returns 0 if the table doesn't exist yet (unmigrated). */
-        const countQuery = async (query: Promise<any>): Promise<number> => {
-            try {
-                const result = await query;
-                return (result as any)[0]?.count ?? 0;
-            } catch {
-                return 0; // table not migrated yet
-            }
+        const run = async (tx: any) => {
+            /** Safe count — returns 0 if the table doesn't exist yet (unmigrated). */
+            const countQuery = async (query: Promise<any>): Promise<number> => {
+                try {
+                    const result = await query;
+                    return (result as any)[0]?.count ?? 0;
+                } catch {
+                    return 0; // table not migrated yet
+                }
+            };
+
+            const companyFilter = companyId ? sql` AND company_id = ${companyId}` : sql``;
+
+            const [products, variants, supplierProducts, conversions, workOrderItems, quoteItems] = await Promise.all([
+                countQuery(tx.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`products`).where(sql`uom_inventory_id = ${id}${companyFilter}`)),
+                countQuery(tx.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`product_variants`).where(sql`sale_uom_id = ${id}${companyFilter}`)),
+                countQuery(tx.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`supplier_products`).where(sql`purchase_uom = ${id}${companyFilter}`)),
+                countQuery(tx.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`product_uom_conversions`).where(sql`from_uom = ${id} OR to_uom = ${id}`)),
+                countQuery(tx.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`work_order_items`).where(sql`requested_uom = ${id}${companyFilter}`)),
+                countQuery(tx.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`purchase_quote_items`).where(sql`purchase_uom = ${id}${companyFilter}`)),
+            ]);
+
+            const refs = { products, variants, supplierProducts, conversions, workOrderItems, quoteItems };
+            return {
+                ...refs,
+                total: products + variants + supplierProducts + conversions + workOrderItems + quoteItems,
+            };
         };
 
-        const companyFilter = companyId ? sql` AND company_id = ${companyId}` : sql``;
-
-        const [products, variants, supplierProducts, conversions, workOrderItems, quoteItems] = await Promise.all([
-            countQuery(db.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`products`).where(sql`uom_inventory_id = ${id}${companyFilter}`)),
-            countQuery(db.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`product_variants`).where(sql`sale_uom_id = ${id}${companyFilter}`)),
-            countQuery(db.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`supplier_products`).where(sql`purchase_uom = ${id}${companyFilter}`)),
-            countQuery(db.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`product_uom_conversions`).where(sql`from_uom = ${id} OR to_uom = ${id}`)),
-            countQuery(db.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`work_order_items`).where(sql`requested_uom = ${id}${companyFilter}`)),
-            countQuery(db.select({ count: sql<number>`count(*)`.mapWith(Number) }).from(sql`purchase_quote_items`).where(sql`purchase_uom = ${id}${companyFilter}`)),
-        ]);
-
-        const refs = { products, variants, supplierProducts, conversions, workOrderItems, quoteItems };
-        return {
-            ...refs,
-            total: products + variants + supplierProducts + conversions + workOrderItems + quoteItems,
-        };
+        return companyId ? withTenantContext({ companyId }, run) : run(db);
     },
 
     /**
@@ -201,17 +221,20 @@ export const uomService = {
      * BLOCKS deletion of system UOMs and UOMs with references.
      */
     async hardDelete(id: number, companyId: number, clientId?: string): Promise<{ success: boolean }> {
-        const [existing] = await db.select().from(uom).where(eq(uom.id, id));
-        if (!existing) throw new DomainError('Unidad no encontrada', 404);
-        if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser eliminadas', 403);
-        if (existing.company_id !== companyId) throw new DomainError('No tienes permisos para eliminar esta unidad', 403);
+        await withTenantContext({ companyId }, async (tx) => {
+            const [existing] = await tx.select().from(uom).where(eq(uom.id, id));
+            if (!existing) throw new DomainError('Unidad no encontrada', 404);
+            if (existing.is_system) throw new DomainError('Las unidades del sistema no pueden ser eliminadas', 403);
+            if (existing.company_id !== companyId) throw new DomainError('No tienes permisos para eliminar esta unidad', 403);
 
-        // Check references
-        const refs = await uomService.checkReferences(id, companyId);
-        if (refs.total > 0) throw new DomainError('No se puede eliminar: la unidad tiene registros vinculados', 409);
+            // Check references
+            const refs = await uomService.checkReferences(id, companyId);
+            if (refs.total > 0) throw new DomainError('No se puede eliminar: la unidad tiene registros vinculados', 409);
 
-        await db.delete(uom).where(and(eq(uom.id, id), eq(uom.company_id, companyId)));
-        await cacheService.invalidate(`uom:c${companyId}:*`);
+            await tx.delete(uom).where(and(eq(uom.id, id), eq(uom.company_id, companyId)));
+        });
+
+        await cacheService.del(`uom:c${companyId}:catalog`);
         broadcastToTenant(
             companyId,
             RealtimeEvents.ENTITY.DELETED,

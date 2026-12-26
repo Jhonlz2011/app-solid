@@ -1,5 +1,5 @@
 import { and, eq, count, inArray, or, isNull, isNotNull } from '@app/schema';
-import { db, type Tx } from '../../core/db';
+import { db, withTenantContext, type Tx } from '../../core/db';
 import { entities, entityAddresses, employeeDetails, entityContacts, carrierVehicles, carrierDrivers, supplierProducts, workOrders, electronicDocuments, departments, jobTitles, accountsReceivable, accountsPayable, toolLoans } from '@app/schema/tables';
 import { DomainError } from '../../core/errors';
 import { cacheService } from '../../core/cache';
@@ -129,6 +129,7 @@ async function validateSupervisor(
 // =============================================================================
 
 export async function createEntity(type: EntityType, payload: EntityBodyType, audit: AuditContext | undefined, companyId: number) {
+    return await withTenantContext({ companyId, userId: audit?.userId ?? undefined, ipAddress: audit?.ipAddress ?? undefined }, async () => {
     return await withAuditTransaction(audit, async (tx) => {
         const typeColumn = getRoleKey(type);
         const cleanTaxId = payload.taxId.trim();
@@ -253,9 +254,8 @@ export async function createEntity(type: EntityType, payload: EntityBodyType, au
             }
 
             await cacheService.invalidate(`entity:c${companyId}:${existing.id}`);
-            await cacheService.invalidate(`${type}s:c${companyId}:*`);
-            await cacheService.invalidate(`entities:c${companyId}:*`);
-            broadcastToTenant(companyId, RealtimeEvents.ENTITY.CREATED, { type, entity: promoted, clientId: audit?.clientId }, `${type}s`);
+            await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
+                broadcastToTenant(companyId, RealtimeEvents.ENTITY.CREATED, { type, entity: promoted, clientId: audit?.clientId }, `${type}s`);
 
             return promoted;
         }
@@ -346,11 +346,11 @@ export async function createEntity(type: EntityType, payload: EntityBodyType, au
             }
         }
 
-        await cacheService.invalidate(`${type}s:c${companyId}:*`);
-        await cacheService.invalidate(`entities:c${companyId}:*`);
+        await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
         broadcastToTenant(companyId, RealtimeEvents.ENTITY.CREATED, { type, entity: created, clientId: audit?.clientId }, `${type}s`);
 
         return created;
+    });
     });
 }
 
@@ -359,6 +359,7 @@ export async function createEntity(type: EntityType, payload: EntityBodyType, au
 // =============================================================================
 
 export async function updateEntity(id: string, type: EntityType, payload: Partial<EntityBodyType>, audit: AuditContext | undefined, companyId: number) {
+    return withTenantContext({ companyId, userId: audit?.userId ?? undefined, ipAddress: audit?.ipAddress ?? undefined }, async () => {
     return withAuditTransaction(audit, async (tx) => {
         const typeColumn = getRoleColumn(type);
 
@@ -485,11 +486,11 @@ export async function updateEntity(id: string, type: EntityType, payload: Partia
         }
 
         await cacheService.invalidate(`entity:c${companyId}:${id}`);
-        await cacheService.invalidate(`${type}s:c${companyId}:*`);
-        await cacheService.invalidate(`entities:c${companyId}:*`);
+        await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
         broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type, entity: updated, clientId: audit?.clientId }, `${type}s`);
 
         return updated;
+    });
     });
 }
 
@@ -504,6 +505,7 @@ export async function deactivateEntity(
     audit: AuditContext | undefined,
     companyId: number
 ) {
+    return withTenantContext({ companyId, userId: audit?.userId ?? undefined, ipAddress: audit?.ipAddress ?? undefined }, async () => {
     return withAuditTransaction(audit, async (tx) => {
         const typeColumn = getRoleColumn(type);
         const roleKey = getRoleKey(type);
@@ -552,12 +554,12 @@ export async function deactivateEntity(
         }
 
         await cacheService.invalidate(`entity:c${companyId}:${id}`);
-        await cacheService.invalidate(`${type}s:c${companyId}:*`);
-        await cacheService.invalidate(`entities:c${companyId}:*`);
+        await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
         
         broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type, entity: updated, clientId: audit?.clientId }, `${type}s`);
 
         return { success: true };
+    });
     });
 }
 
@@ -567,6 +569,7 @@ export async function restoreEntity(
     audit: AuditContext | undefined,
     companyId: number
 ) {
+    return withTenantContext({ companyId, userId: audit?.userId ?? undefined, ipAddress: audit?.ipAddress ?? undefined }, async () => {
     return withAuditTransaction(audit, async (tx) => {
         const typeColumn = getRoleColumn(type);
         const roleKey = getRoleKey(type);
@@ -585,51 +588,53 @@ export async function restoreEntity(
         if (!updated) throw new DomainError(`Entidad no encontrada o no es de tipo ${type}`, 404);
 
         await cacheService.invalidate(`entity:c${companyId}:${id}`);
-        await cacheService.invalidate(`${type}s:c${companyId}:*`);
-        await cacheService.invalidate(`entities:c${companyId}:*`);
+        await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
         broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type, entity: updated, clientId: audit?.clientId }, `${type}s`);
 
         return { success: true };
     });
+    });
 }
 
 export async function checkEntityReferences(id: string, companyId: number): Promise<EntityReferencesType> {
-    const [[spCount], [docCount], [woCount], [arCount], [apCount], [tlCount]] = await Promise.all([
-        db.select({ value: count() }).from(supplierProducts).where(
-            and(eq(supplierProducts.supplier_id, id), eq(supplierProducts.company_id, companyId))
-        ),
-        db.select({ value: count() }).from(electronicDocuments).where(
-            and(eq(electronicDocuments.entity_id, id), eq(electronicDocuments.company_id, companyId))
-        ),
-        db.select({ value: count() }).from(workOrders).where(
-            and(eq(workOrders.client_id, id), eq(workOrders.company_id, companyId))
-        ),
-        db.select({ value: count() }).from(accountsReceivable).where(
-            and(eq(accountsReceivable.entity_id, id), eq(accountsReceivable.company_id, companyId))
-        ),
-        db.select({ value: count() }).from(accountsPayable).where(
-            and(eq(accountsPayable.entity_id, id), eq(accountsPayable.company_id, companyId))
-        ),
-        db.select({ value: count() }).from(toolLoans).where(
-            and(eq(toolLoans.borrower_id, id), eq(toolLoans.company_id, companyId))
-        ),
-    ]);
+    return withTenantContext({ companyId }, async (tx) => {
+        const [[spCount], [docCount], [woCount], [arCount], [apCount], [tlCount]] = await Promise.all([
+            tx.select({ value: count() }).from(supplierProducts).where(
+                and(eq(supplierProducts.supplier_id, id), eq(supplierProducts.company_id, companyId))
+            ),
+            tx.select({ value: count() }).from(electronicDocuments).where(
+                and(eq(electronicDocuments.entity_id, id), eq(electronicDocuments.company_id, companyId))
+            ),
+            tx.select({ value: count() }).from(workOrders).where(
+                and(eq(workOrders.client_id, id), eq(workOrders.company_id, companyId))
+            ),
+            tx.select({ value: count() }).from(accountsReceivable).where(
+                and(eq(accountsReceivable.entity_id, id), eq(accountsReceivable.company_id, companyId))
+            ),
+            tx.select({ value: count() }).from(accountsPayable).where(
+                and(eq(accountsPayable.entity_id, id), eq(accountsPayable.company_id, companyId))
+            ),
+            tx.select({ value: count() }).from(toolLoans).where(
+                and(eq(toolLoans.borrower_id, id), eq(toolLoans.company_id, companyId))
+            ),
+        ]);
 
-    const total =
-        (spCount?.value ?? 0) +
-        (docCount?.value ?? 0) +
-        (woCount?.value ?? 0) +
-        (arCount?.value ?? 0) +
-        (apCount?.value ?? 0) +
-        (tlCount?.value ?? 0);
+        const total =
+            (spCount?.value ?? 0) +
+            (docCount?.value ?? 0) +
+            (woCount?.value ?? 0) +
+            (arCount?.value ?? 0) +
+            (apCount?.value ?? 0) +
+            (tlCount?.value ?? 0);
 
-    return {
-        supplierProducts: Number(spCount?.value ?? 0),
-        invoices: Number(docCount?.value ?? 0),
-        workOrders: Number(woCount?.value ?? 0),
-        total: Number(total),
-        canDelete: Number(total) === 0,
-    };
+        return {
+            supplierProducts: Number(spCount?.value ?? 0),
+            invoices: Number(docCount?.value ?? 0),
+            workOrders: Number(woCount?.value ?? 0),
+            total: Number(total),
+            canDelete: Number(total) === 0,
+        };
+    });
 }
 
 export async function hardDeleteEntity(
@@ -646,6 +651,7 @@ export async function hardDeleteEntity(
         );
     }
 
+    return withTenantContext({ companyId, userId: audit?.userId ?? undefined, ipAddress: audit?.ipAddress ?? undefined }, async () => {
     return withAuditTransaction(audit, async (tx) => {
         const typeColumn = getRoleColumn(type);
         const roleKey = getRoleKey(type);
@@ -685,11 +691,11 @@ export async function hardDeleteEntity(
         }
         
         await cacheService.invalidate(`entity:c${companyId}:${id}`);
-        await cacheService.invalidate(`${type}s:c${companyId}:*`);
-        await cacheService.invalidate(`entities:c${companyId}:*`);
+        await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
         
         broadcastToTenant(companyId, RealtimeEvents.ENTITY.DELETED, { type, id, clientId: audit?.clientId }, `${type}s`);
         return { success: true };
+    });
     });
 }
 
@@ -698,7 +704,7 @@ export async function hardDeleteEntity(
 // =============================================================================
 
 export async function addContact(entityId: string, payload: EntityContactType, companyId: number) {
-    return db.transaction(async (tx) => {
+    return withTenantContext({ companyId }, async (tx) => {
         const [ent] = await tx
             .select({ id: entities.id })
             .from(entities)
@@ -730,56 +736,60 @@ export async function addContact(entityId: string, payload: EntityContactType, c
 }
 
 export async function updateContact(contactId: number, payload: Partial<EntityContactType>, companyId: number) {
-    const [contact] = await db
-        .select({
-            id: entityContacts.id,
-            entityId: entityContacts.entity_id,
-        })
-        .from(entityContacts)
-        .innerJoin(entities, and(eq(entityContacts.entity_id, entities.id), eq(entities.company_id, companyId)))
-        .where(eq(entityContacts.id, contactId));
+    return withTenantContext({ companyId }, async (tx) => {
+        const [contact] = await tx
+            .select({
+                id: entityContacts.id,
+                entityId: entityContacts.entity_id,
+            })
+            .from(entityContacts)
+            .innerJoin(entities, and(eq(entityContacts.entity_id, entities.id), eq(entities.company_id, companyId)))
+            .where(eq(entityContacts.id, contactId));
 
-    if (!contact) throw new DomainError('Contacto no encontrado', 404);
+        if (!contact) throw new DomainError('Contacto no encontrado', 404);
 
-    if (payload.isPrimary) {
-        await db
+        if (payload.isPrimary) {
+            await tx
+                .update(entityContacts)
+                .set({ is_primary: false })
+                .where(eq(entityContacts.entity_id, contact.entityId));
+        }
+
+        const [updated] = await tx
             .update(entityContacts)
-            .set({ is_primary: false })
-            .where(eq(entityContacts.entity_id, contact.entityId));
-    }
+            .set(stripUndefined({
+                name: payload.name,
+                position: payload.position,
+                email: payload.email,
+                phone: payload.phone,
+                is_primary: payload.isPrimary,
+            }))
+            .where(eq(entityContacts.id, contactId))
+            .returning();
 
-    const [updated] = await db
-        .update(entityContacts)
-        .set(stripUndefined({
-            name: payload.name,
-            position: payload.position,
-            email: payload.email,
-            phone: payload.phone,
-            is_primary: payload.isPrimary,
-        }))
-        .where(eq(entityContacts.id, contactId))
-        .returning();
-
-    await cacheService.invalidate(`entity:c${companyId}:${contact.entityId}`);
-    return updated;
+        await cacheService.invalidate(`entity:c${companyId}:${contact.entityId}`);
+        return updated;
+    });
 }
 
 export async function deleteContact(contactId: number, companyId: number) {
-    const [contact] = await db
-        .select({
-            id: entityContacts.id,
-            entityId: entityContacts.entity_id,
-        })
-        .from(entityContacts)
-        .innerJoin(entities, and(eq(entityContacts.entity_id, entities.id), eq(entities.company_id, companyId)))
-        .where(eq(entityContacts.id, contactId));
+    return withTenantContext({ companyId }, async (tx) => {
+        const [contact] = await tx
+            .select({
+                id: entityContacts.id,
+                entityId: entityContacts.entity_id,
+            })
+            .from(entityContacts)
+            .innerJoin(entities, and(eq(entityContacts.entity_id, entities.id), eq(entities.company_id, companyId)))
+            .where(eq(entityContacts.id, contactId));
 
-    if (!contact) throw new DomainError('Contacto no encontrado', 404);
+        if (!contact) throw new DomainError('Contacto no encontrado', 404);
 
-    await db.delete(entityContacts).where(eq(entityContacts.id, contactId));
-    await cacheService.invalidate(`entity:c${companyId}:${contact.entityId}`);
+        await tx.delete(entityContacts).where(eq(entityContacts.id, contactId));
+        await cacheService.invalidate(`entity:c${companyId}:${contact.entityId}`);
 
-    return { success: true };
+        return { success: true };
+    });
 }
 
 // =============================================================================
@@ -787,7 +797,7 @@ export async function deleteContact(contactId: number, companyId: number) {
 // =============================================================================
 
 export async function addAddress(entityId: string, payload: EntityAddressType, companyId: number) {
-    return db.transaction(async (tx) => {
+    return withTenantContext({ companyId }, async (tx) => {
         const [ent] = await tx
             .select({ id: entities.id })
             .from(entities)
@@ -830,6 +840,7 @@ export async function bulkDeactivateEntities(
     companyId: number
 ) {
     if (ids.length === 0) return { success: true, count: 0 };
+    return withTenantContext({ companyId, userId: audit?.userId ?? undefined, ipAddress: audit?.ipAddress ?? undefined }, async () => {
     return withAuditTransaction(audit, async (tx) => {
         const typeColumn = getRoleColumn(type);
         const roleKey = getRoleKey(type);
@@ -876,8 +887,7 @@ export async function bulkDeactivateEntities(
                 .where(inArray(entities.id, fullyDeactivatedIds));
         }
 
-        await cacheService.invalidate(`${type}s:c${companyId}:*`);
-        await cacheService.invalidate(`entities:c${companyId}:*`);
+        await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
         await Promise.all(existingIds.map(id => cacheService.invalidate(`entity:c${companyId}:${id}`)));
 
         for (const entity of updatedEntities) {
@@ -890,6 +900,7 @@ export async function bulkDeactivateEntities(
 
         return { success: true, count: existingIds.length, deletedIds: existingIds };
     });
+    });
 }
 
 export async function bulkRestoreEntities(
@@ -899,6 +910,7 @@ export async function bulkRestoreEntities(
     companyId: number
 ) {
     if (ids.length === 0) return { success: true, count: 0 };
+    return withTenantContext({ companyId, userId: audit?.userId ?? undefined, ipAddress: audit?.ipAddress ?? undefined }, async () => {
     return withAuditTransaction(audit, async (tx) => {
         const typeColumn = getRoleColumn(type);
         const roleKey = getRoleKey(type);
@@ -926,8 +938,7 @@ export async function bulkRestoreEntities(
         }).where(and(eq(entities.company_id, companyId), inArray(entities.id, existingIds)))
           .returning();
 
-        await cacheService.invalidate(`${type}s:c${companyId}:*`);
-        await cacheService.invalidate(`entities:c${companyId}:*`);
+        await cacheService.bumpNamespaceVersion(`${type}s:c${companyId}`);
         await Promise.all(existingIds.map(id => cacheService.invalidate(`entity:c${companyId}:${id}`)));
 
         for (const entity of updatedEntities) {
@@ -940,6 +951,7 @@ export async function bulkRestoreEntities(
 
         return { success: true, count: existingIds.length, restoredIds: existingIds };
     });
+    });
 }
 
 // =============================================================================
@@ -947,27 +959,31 @@ export async function bulkRestoreEntities(
 // =============================================================================
 
 export async function createDepartment(payload: DepartmentType, companyId: number) {
-    const [created] = await db
-        .insert(departments)
-        .values({
-            company_id: companyId,
-            name: payload.name.trim(),
-            code: payload.code?.trim() || null,
-            is_active: true,
-        })
-        .returning();
-    return created;
+    return withTenantContext({ companyId }, async (tx) => {
+        const [created] = await tx
+            .insert(departments)
+            .values({
+                company_id: companyId,
+                name: payload.name.trim(),
+                code: payload.code?.trim() || null,
+                is_active: true,
+            })
+            .returning();
+        return created;
+    });
 }
 
 export async function createJobTitle(payload: JobTitleType, companyId: number) {
-    const [created] = await db
-        .insert(jobTitles)
-        .values({
-            company_id: companyId,
-            department_id: payload.departmentId ?? null,
-            name: payload.name.trim(),
-            is_active: true,
-        })
-        .returning();
-    return created;
+    return withTenantContext({ companyId }, async (tx) => {
+        const [created] = await tx
+            .insert(jobTitles)
+            .values({
+                company_id: companyId,
+                department_id: payload.departmentId ?? null,
+                name: payload.name.trim(),
+                is_active: true,
+            })
+            .returning();
+        return created;
+    });
 }

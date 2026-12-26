@@ -12,16 +12,16 @@ import type {
 export type { LocationItem, LocationNode, LocationBodyType, LocationUpdateType, LocationReferences };
 
 export const locationsApi = {
-    list: async (warehouseId?: number): Promise<LocationItem[]> => {
+    list: async (warehouseId?: number, signal?: AbortSignal): Promise<LocationItem[]> => {
         const query = warehouseId !== undefined ? { warehouseId } : undefined;
-        const { data, error } = await api.locations.get({ query });
-        if (error) throwApiError(error);
+        const { data, error } = await api.locations.get({ query, fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data as unknown as LocationItem[]) || [];
     },
 
-    get: async (id: number): Promise<LocationItem> => {
-        const { data, error } = await api.locations({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal): Promise<LocationItem> => {
+        const { data, error } = await api.locations({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as unknown as LocationItem;
     },
 
@@ -54,9 +54,9 @@ export const locationsApi = {
         return data as unknown as LocationItem;
     },
 
-    checkReferences: async (id: number): Promise<LocationReferences> => {
-        const { data, error } = await api.locations({ id }).references.get();
-        if (error) throwApiError(error);
+    checkReferences: async (id: number, signal?: AbortSignal): Promise<LocationReferences> => {
+        const { data, error } = await api.locations({ id }).references.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data! as LocationReferences;
     },
 

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { adminDb } from '../db';
 import { companies } from '@app/schema/tables';
 import { eq } from '@app/schema';
@@ -199,6 +200,25 @@ function injectInvalidTenantSignal(html: string, slug: string): string {
     return stripped.replace('</head>', () => tag);
 }
 
+/** Validates that an internal SPA SSR request originates from the trusted reverse proxy. */
+export function isValidInternalSpaRequest(
+    request: Request,
+    configuredSecret: string,
+    isProd: boolean,
+): boolean {
+    if (!isProd) return true;
+    if (request.headers.get('x-internal-spa') !== 'true') return false;
+    if (configuredSecret) {
+        const provided = (request.headers.get('x-internal-spa-secret') || '').trim();
+        const expectedBuf = Buffer.from(configuredSecret);
+        const providedBuf = Buffer.from(provided);
+        if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Dedicated internal Elysia route handler (GET /_internal/spa) called by Caddy for tenant SSR branding
 export async function serveSpa({ request, query, set }: { request: Request; query: Record<string, string | undefined>; set: any }) {
     const url = new URL(request.url);
@@ -223,7 +243,7 @@ export async function serveSpa({ request, query, set }: { request: Request; quer
     }
 
     // In production, only accept requests rewritten internally by Caddy (private Docker network)
-    if (env.NODE_ENV === 'production' && request.headers.get('x-internal-spa') !== 'true') {
+    if (!isValidInternalSpaRequest(request, env.INTERNAL_SPA_SECRET, env.NODE_ENV === 'production')) {
         set.status = 404;
         return { code: 'NOT_FOUND', message: 'Ruta no encontrada' };
     }
@@ -270,10 +290,10 @@ ${serializeBrandingCssVars(primCol, secCol)}
                     slug: company.slug,
                     businessName: company.businessName,
                     tradeName: company.tradeName || company.businessName,
-                    logoUrl: company.logoUrl,
+                    logoUrl: isSafeAssetUrl(company.logoUrl) ? company.logoUrl : null,
                     primaryColor: primCol,
                     themeColor: secCol,
-                    loginBgUrl: company.loginBgUrl,
+                    loginBgUrl: isSafeAssetUrl(company.loginBgUrl) ? company.loginBgUrl : null,
                     apiUrl,
                     sseUrl,
                     ...(env.TURNSTILE_SITE_KEY ? { turnstileSiteKey: env.TURNSTILE_SITE_KEY } : {}),

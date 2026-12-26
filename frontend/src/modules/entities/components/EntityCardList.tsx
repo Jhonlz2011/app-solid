@@ -1,7 +1,7 @@
 /**
  * EntityCardList.tsx — Generic Mobile Infinite-scroll list for entities.
  */
-import { Component, onMount, onCleanup, For, Show } from 'solid-js';
+import { Component, createSignal, createEffect, onCleanup, For, Show } from 'solid-js';
 import { Dynamic } from 'solid-js/web';
 import type { RowSelectionState } from '@tanstack/solid-table';
 import { Skeleton } from '@display/Skeleton';
@@ -33,9 +33,11 @@ export const EntityCardList: Component<EntityCardListProps> = (props) => {
     const isFetchingNextPage = () => !!props.isFetchingNext;
     const totalLoaded = () => (props.items || []).length;
 
-    let sentinelRef: HTMLDivElement | undefined;
+    const [sentinelEl, setSentinelEl] = createSignal<HTMLDivElement | null>(null);
 
-    onMount(() => {
+    createEffect(() => {
+        const el = sentinelEl();
+        if (!el) return;
         const observer = new IntersectionObserver(
             (entries) => {
                 if (entries[0].isIntersecting && hasNextPage() && !isFetchingNextPage()) {
@@ -44,7 +46,7 @@ export const EntityCardList: Component<EntityCardListProps> = (props) => {
             },
             { threshold: 0.1 }
         );
-        if (sentinelRef) observer.observe(sentinelRef);
+        observer.observe(el);
         onCleanup(() => observer.disconnect());
     });
 
@@ -120,7 +122,7 @@ export const EntityCardList: Component<EntityCardListProps> = (props) => {
                     }}
                 </For>
 
-                <div ref={sentinelRef} class="h-2" />
+                <div ref={setSentinelEl} class="h-2" />
 
                 <Show when={isFetchingNextPage()}>
                     <div class="flex justify-center py-4">

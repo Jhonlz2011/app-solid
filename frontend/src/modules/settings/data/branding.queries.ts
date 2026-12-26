@@ -6,7 +6,7 @@ import { brandingKeys } from './branding.keys';
 export function useCompanyBranding() {
     return createQuery(() => ({
         queryKey: brandingKeys.branding,
-        queryFn: () => brandingApi.get(),
+        queryFn: ({ signal }) => brandingApi.get(signal),
         staleTime: STALE_TIME.LONG,
         gcTime: GC_TIME.DEFAULT,
     }));

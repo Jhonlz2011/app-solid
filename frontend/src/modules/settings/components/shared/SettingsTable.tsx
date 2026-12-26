@@ -1,4 +1,4 @@
-import { Component, For, Show, JSX, createSignal, createMemo } from 'solid-js';
+import { Component, For, Show, JSX, createSignal, createMemo, onCleanup } from 'solid-js';
 import { Outlet } from '@tanstack/solid-router';
 import { SkeletonLoader } from '@display/SkeletonLoader';
 import { StatusBadge } from '@display/Badge';
@@ -164,11 +164,14 @@ function SettingsTable<T>(props: SettingsTableProps<T>) {
     });
 
     // ── Search input handler ──
-    let searchTimeout: number;
+    let searchTimeout: number | undefined;
     const handleSearchInput = (value: string) => {
-        clearTimeout(searchTimeout);
+        if (searchTimeout !== undefined) clearTimeout(searchTimeout);
         searchTimeout = window.setTimeout(() => setSearchTerm(value), 200);
     };
+    onCleanup(() => {
+        if (searchTimeout !== undefined) clearTimeout(searchTimeout);
+    });
 
     return (
         <>

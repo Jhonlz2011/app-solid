@@ -1,5 +1,6 @@
-import { eq, and, inArray, sql } from '@app/schema';
-import { adminDb, db, type Tx } from '../../core/db';
+import { eq, and, gt, inArray, isNull, or, sql } from '@app/schema';
+import { adminDb, withTenantContext, type Tx } from '../../core/db';
+import { DomainError } from '../../core/errors';
 import {
     saasPlans,
     saasPlanFeatures,
@@ -10,10 +11,11 @@ import {
     saasTenantUsage,
     companies,
     member,
+    products,
+    warehouses,
     authUsers,
     authUserRoles,
     authRoles,
-    authPermissions,
     authRolePermissions,
 } from '@app/schema/tables';
 import {
@@ -35,6 +37,8 @@ import {
 import { cacheService } from '../../core/cache';
 import { invalidateMenuCaches } from '../settings/menu.service';
 import { invalidateCompanyRbacCache } from '../rbac/rbac.permission.service';
+import { broadcastToTenant } from '../../core/sse/events';
+import { RealtimeEvents } from '@app/schema/realtime-events';
 // @ts-ignore
 import { PERMISSIONS, ROLE_PERMISSIONS } from '../../seeds/seed-data';
 
@@ -74,6 +78,27 @@ export interface EntitlementCheckResult {
 
 export function hasUsableSubscription(entitlements: Pick<TenantEntitlements, 'status'>): boolean {
     return isUsableSubscriptionStatus(entitlements.status);
+}
+
+/**
+ * Returns the canonical `saas_tenant_usage.period_key` for the given quota interval:
+ * - `'YYYY'` for annual quotas (e.g. Freemium)
+ * - `'YYYY-MM'` for monthly quotas (Starter+)
+ */
+export function getCurrentUsagePeriodKey(sriInterval: 'MONTHLY' | 'YEARLY', now = new Date()): string {
+    const year = String(now.getUTCFullYear());
+    if (sriInterval === 'YEARLY') return year;
+    return `${year}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function getNumericFeature(features: Record<string, boolean | number>, code: string, fallback: number): number {
+    const val = features[code];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string') {
+        const parsed = Number(val);
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return fallback;
 }
 
 export function isExclusiveAccountantRole(roleIds: number[], accountantRoleId: number | null): boolean {
@@ -256,7 +281,12 @@ export async function getTenantEntitlements(companyId: number): Promise<TenantEn
             .where(
                 and(
                     eq(saasTenantDocumentPacks.company_id, companyId),
-                    eq(saasTenantDocumentPacks.status, 'ACTIVE')
+                    eq(saasTenantDocumentPacks.status, 'ACTIVE'),
+                    gt(saasTenantDocumentPacks.remaining_credits, 0),
+                    or(
+                        isNull(saasTenantDocumentPacks.expires_at),
+                        gt(saasTenantDocumentPacks.expires_at, new Date()),
+                    ),
                 )
             ),
     ]);
@@ -394,10 +424,10 @@ export async function getTenantSubscriptionDetail(
     companyId: number,
 ): Promise<TenantSubscriptionDetailResponseType> {
     const now = new Date();
-    const periodKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const ent = await getTenantEntitlements(companyId);
+    const periodKey = getCurrentUsagePeriodKey(ent.sriInterval, now);
 
-    const [ent, [companyOrg], [usageRow], [packsRow]] = await Promise.all([
-        getTenantEntitlements(companyId),
+    const [[companyOrg], [usageRow], [packsRow], [productsRow], [warehousesRow]] = await Promise.all([
         adminDb
             .select({ organization_id: companies.organization_id })
             .from(companies)
@@ -417,7 +447,20 @@ export async function getTenantSubscriptionDetail(
             .where(and(
                 eq(saasTenantDocumentPacks.company_id, companyId),
                 eq(saasTenantDocumentPacks.status, 'ACTIVE'),
+                gt(saasTenantDocumentPacks.remaining_credits, 0),
+                or(
+                    isNull(saasTenantDocumentPacks.expires_at),
+                    gt(saasTenantDocumentPacks.expires_at, now),
+                ),
             )),
+        adminDb
+            .select({ count: sql<number>`COUNT(*)::int` })
+            .from(products)
+            .where(and(eq(products.company_id, companyId), eq(products.is_active, true))),
+        adminDb
+            .select({ count: sql<number>`COUNT(*)::int` })
+            .from(warehouses)
+            .where(and(eq(warehouses.company_id, companyId), eq(warehouses.is_active, true))),
     ]);
 
     const seatUsage = await getCompanySeatUsage(companyId, companyOrg?.organization_id);
@@ -442,6 +485,7 @@ export async function getTenantSubscriptionDetail(
             monthlyUsed: usageRow?.sri_documents_used ?? 0,
             prepaidBalance: packsRow?.remaining ?? 0,
             unlimited: ent.sriDocumentsLimit === -1,
+            interval: ent.sriInterval,
         },
         storage: {
             usedBytes: Number(usageRow?.storage_bytes_used ?? 0),
@@ -449,6 +493,14 @@ export async function getTenantSubscriptionDetail(
         },
         pos: {
             maxRegisters: ent.maxPosRegisters,
+        },
+        products: {
+            active: Number(productsRow?.count ?? 0),
+            max: getNumericFeature(ent.features, 'max_products', -1),
+        },
+        warehouses: {
+            active: Number(warehousesRow?.count ?? 0),
+            max: getNumericFeature(ent.features, 'max_warehouses', -1),
         },
         features: ent.features,
     };
@@ -618,6 +670,149 @@ export async function canUploadFile(
 }
 
 /**
+ * Checks whether the tenant can create another active product under `max_products`.
+ */
+export async function canCreateProduct(
+    companyId: number,
+    tx?: Tx,
+): Promise<EntitlementCheckResult> {
+    const ent = await getTenantEntitlements(companyId);
+    if (!hasUsableSubscription(ent)) {
+        return { allowed: false, reason: 'La suscripción de la empresa no está activa.' };
+    }
+    const maxProducts = getNumericFeature(ent.features, 'max_products', -1);
+    if (maxProducts < 0) {
+        return { allowed: true, limit: -1, current: 0, remaining: -1 };
+    }
+
+    const client = tx ?? adminDb;
+    const [row] = await client
+        .select({ count: sql<number>`COUNT(*)::int` })
+        .from(products)
+        .where(and(eq(products.company_id, companyId), eq(products.is_active, true)));
+    const current = Number(row?.count ?? 0);
+
+    if (current >= maxProducts) {
+        return {
+            allowed: false,
+            reason: `Has alcanzado el límite de ${maxProducts} producto(s) permitidos en tu plan actual. Actualiza tu plan para registrar más.`,
+            limit: maxProducts,
+            current,
+            remaining: 0,
+        };
+    }
+
+    return {
+        allowed: true,
+        limit: maxProducts,
+        current,
+        remaining: maxProducts - current,
+    };
+}
+
+/**
+ * Checks whether the tenant can create another active warehouse under `max_warehouses`.
+ */
+export async function canCreateWarehouse(
+    companyId: number,
+    tx?: Tx,
+): Promise<EntitlementCheckResult> {
+    const ent = await getTenantEntitlements(companyId);
+    if (!hasUsableSubscription(ent)) {
+        return { allowed: false, reason: 'La suscripción de la empresa no está activa.' };
+    }
+    const maxWarehouses = getNumericFeature(ent.features, 'max_warehouses', -1);
+    if (maxWarehouses < 0) {
+        return { allowed: true, limit: -1, current: 0, remaining: -1 };
+    }
+
+    const client = tx ?? adminDb;
+    const [row] = await client
+        .select({ count: sql<number>`COUNT(*)::int` })
+        .from(warehouses)
+        .where(and(eq(warehouses.company_id, companyId), eq(warehouses.is_active, true)));
+    const current = Number(row?.count ?? 0);
+
+    if (current >= maxWarehouses) {
+        return {
+            allowed: false,
+            reason: `Has alcanzado el límite de ${maxWarehouses} bodega(s) permitida(s) en tu plan actual. Actualiza tu plan para crear más.`,
+            limit: maxWarehouses,
+            current,
+            remaining: 0,
+        };
+    }
+
+    return {
+        allowed: true,
+        limit: maxWarehouses,
+        current,
+        remaining: maxWarehouses - current,
+    };
+}
+
+/**
+ * Checks whether uploading `additionalBytes` fits inside the tenant's `max_storage_mb` quota.
+ */
+export async function canUploadStorageBytes(
+    companyId: number,
+    additionalBytes: number,
+): Promise<EntitlementCheckResult> {
+    const ent = await getTenantEntitlements(companyId);
+    if (!hasUsableSubscription(ent)) {
+        return { allowed: false, reason: 'La suscripción de la empresa no está activa.' };
+    }
+    if (ent.maxStorageGb === -1) {
+        return { allowed: true, limit: -1, current: 0, remaining: -1 };
+    }
+
+    const periodKey = getCurrentUsagePeriodKey(ent.sriInterval);
+    const [usageRow] = await adminDb
+        .select({ storage_bytes_used: saasTenantUsage.storage_bytes_used })
+        .from(saasTenantUsage)
+        .where(and(
+            eq(saasTenantUsage.company_id, companyId),
+            eq(saasTenantUsage.period_key, periodKey),
+        ))
+        .limit(1);
+
+    const usedBytes = Number(usageRow?.storage_bytes_used ?? 0);
+    return canUploadFile(companyId, usedBytes, Math.max(0, additionalBytes));
+}
+
+/**
+ * Atomically updates `saas_tenant_usage.storage_bytes_used` for the tenant's current period.
+ */
+export async function recordTenantStorageDelta(
+    companyId: number,
+    deltaBytes: number,
+): Promise<void> {
+    const roundedDelta = Math.trunc(deltaBytes);
+    if (!Number.isFinite(roundedDelta) || roundedDelta === 0) return;
+
+    const ent = await getTenantEntitlements(companyId);
+    const periodKey = getCurrentUsagePeriodKey(ent.sriInterval);
+
+    await withTenantContext({ companyId }, async (tx) => {
+        await tx
+            .insert(saasTenantUsage)
+            .values({
+                company_id: companyId,
+                period_key: periodKey,
+                storage_bytes_used: String(Math.max(0, roundedDelta)),
+                updated_at: new Date(),
+            })
+            .onConflictDoUpdate({
+                target: [saasTenantUsage.company_id, saasTenantUsage.period_key],
+                set: {
+                    storage_bytes_used: sql`GREATEST(0, ${saasTenantUsage.storage_bytes_used} + ${roundedDelta})`,
+                    updated_at: new Date(),
+                },
+            });
+    });
+}
+
+/**
  * Verifica si una feature específica está activa para el tenant.
  */
 export async function hasFeature(companyId: number, featureCode: string): Promise<boolean> {
@@ -653,7 +848,28 @@ export async function upgradeCompanyPlan(
     const subscriptionStatus: SaasSubscriptionStatus = isFreePlan ? 'ACTIVE' : 'PENDING_PAYMENT';
     const normalizedPaymentMethod: SaasPaymentMethodType | null = isFreePlan ? 'FREE' : paymentMethodType;
 
-    await db.transaction(async (tx) => {
+    await withTenantContext({ companyId }, async (tx) => {
+        const [existingSub] = await tx
+            .select({
+                planId: saasTenantSubscriptions.plan_id,
+                status: saasTenantSubscriptions.status,
+            })
+            .from(saasTenantSubscriptions)
+            .where(eq(saasTenantSubscriptions.company_id, companyId))
+            .limit(1);
+
+        if (existingSub?.planId === 'platform_unlimited') {
+            throw new DomainError('No se puede modificar el plan maestro de la plataforma', 403, { code: 'FORBIDDEN' });
+        }
+
+        if (!isFreePlan && existingSub && isUsableSubscriptionStatus(existingSub.status)) {
+            throw new DomainError(
+                'El cambio a un plan de pago requiere completar la facturación antes de modificar la suscripción activa',
+                402,
+                { code: 'PAYMENT_REQUIRED' },
+            );
+        }
+
         // 1. Upsert en saas_tenant_subscriptions (fuente de verdad única; nunca reinicia trials al hacer upgrade)
         await tx
             .insert(saasTenantSubscriptions)
@@ -726,9 +942,13 @@ export async function upgradeCompanyPlan(
         }
     });
 
-    // 4. Invalidar cachés y notificar a los clientes vía SSE
+    // 4. Invalidar cachés reales del tenant y notificar en tiempo real vía SSE
     await invalidateTenantEntitlements(companyId);
     await invalidateMenuCaches(companyId);
     await invalidateCompanyRbacCache(companyId);
-    await cacheService.invalidate(`tenant:${companyId}:*`);
+    void broadcastToTenant(companyId, RealtimeEvents.COMPANY.SUBSCRIPTION_UPDATED, {
+        companyId,
+        planId: normalizedPlanId,
+        status: subscriptionStatus,
+    });
 }

@@ -13,6 +13,7 @@ import { RotateCcwIcon } from '@icons/RotateCcwIcon';
 import { SkeletonLoader } from '@display/SkeletonLoader';
 import { useUser, useRoles } from '../data/users.queries';
 import { useTenantSubscription } from '@modules/saas/data/saas.queries';
+import { safeQueryData } from '@shared/utils/query-data';
 import {
     useUpdateUser,
     useDeactivateUser, useRestoreUser,
@@ -40,23 +41,26 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
     const deactivateMut = useDeactivateUser();
     const restoreMut = useRestoreUser();
 
+    const userData = () => safeQueryData(userQuery);
+    const subData = () => safeQueryData(subscriptionQuery);
+
     const isCurrentUser = () => {
         const myId = auth.user()?.id;
-        const targetId = userQuery.data?.id;
+        const targetId = userData()?.id;
         return Boolean(myId && targetId && myId === targetId);
     };
 
-    const isSuperadmin = () => isSuperadminUser(userQuery.data);
+    const isSuperadmin = () => isSuperadminUser(userData());
 
     const canDeactivate = () => !isCurrentUser() && !isSuperadmin() && (
-        (userQuery.data?.isActive ?? true) ? auth.canDelete('users') : auth.canRestore('users')
+        (userData()?.isActive ?? true) ? auth.canDelete('users') : auth.canRestore('users')
     );
 
     const handleSubmit = async (values: UserUpdateData) => {
         const targetId = userId();
         if (!targetId) return;
 
-        const initialIsActive = userQuery.data?.isActive ?? true;
+        const initialIsActive = userData()?.isActive ?? true;
         const statusChanged = !isCurrentUser() && !isSuperadmin() && values.isActive !== initialIsActive;
 
         try {
@@ -76,7 +80,7 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
     };
 
     const handleToggleActive = () => {
-        const u = userQuery.data;
+        const u = userData();
         if (!u) return;
         const isActive = u.isActive ?? true;
         const mut = isActive ? deactivateMut : restoreMut;
@@ -103,16 +107,16 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
             size="lg"
             footer={
                 <>
-                    <Show when={userQuery.data && canDeactivate()}>
+                    <Show when={userData() && canDeactivate()}>
                         <Button
-                            variant={(userQuery.data?.isActive ?? true) ? 'danger' : 'success'}
+                            variant={(userData()?.isActive ?? true) ? 'danger' : 'success'}
                             onClick={handleToggleActive}
-                            icon={(userQuery.data?.isActive ?? true) ? <BanIcon class="size-4" /> : <RotateCcwIcon class="size-4" />}
+                            icon={(userData()?.isActive ?? true) ? <BanIcon class="size-4" /> : <RotateCcwIcon class="size-4" />}
                             loading={deactivateMut.isPending || restoreMut.isPending}
-                            loadingText={(userQuery.data?.isActive ?? true) ? 'Desactivando...' : 'Restaurando...'}
+                            loadingText={(userData()?.isActive ?? true) ? 'Desactivando...' : 'Restaurando...'}
                             disabled={isPending()}
                         >
-                            {(userQuery.data?.isActive ?? true) ? 'Desactivar' : 'Restaurar'}
+                            {(userData()?.isActive ?? true) ? 'Desactivar' : 'Restaurar'}
                         </Button>
                     </Show>
                     <div class="flex-1" />
@@ -142,7 +146,7 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
                 }
             >
                 <Show
-                    when={userQuery.data}
+                    when={userData()}
                     keyed
                     fallback={
                         <div class="flex-col items-center justify-center py-12 text-center">
@@ -161,15 +165,15 @@ const UserEditSheet: Component<UserEditSheetProps> = (props) => {
                                 roleIds: user.roles?.map((r: { id: number }) => r.id) ?? [],
                                 entityId: user.entityId ?? null,
                             }}
-                            roles={rolesQuery.data ?? []}
+                            roles={safeQueryData(rolesQuery) ?? []}
                             rolesLoading={rolesQuery.isPending}
                             initialEntity={user.entity}
                             isGlobalUser={user.isGlobalUser}
                             isSelf={isCurrentUser()}
                             isSuperadmin={isSuperadmin()}
                             freeAccountantAvailable={Boolean(
-                                subscriptionQuery.data?.users.hasFreeAccountantSeat && (
-                                    !subscriptionQuery.data?.users.accountantAssigned ||
+                                subData()?.users.hasFreeAccountantSeat && (
+                                    !subData()?.users.accountantAssigned ||
                                     (user.roles?.length === 1 && isAccountantRole(user.roles[0]?.name))
                                 )
                             )}

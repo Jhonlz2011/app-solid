@@ -6,6 +6,7 @@ import { Component, Show, createMemo, createSignal, createEffect, onCleanup } fr
 import { useProducts } from '@/modules/products/data/products.queries';
 import type { Product } from '@/modules/products/data/products.api';
 import { Autocomplete } from '@form/Autocomplete';
+import { safeQueryData } from '@shared/utils/query-data';
 
 export interface ProductSelectProps {
     value: number | null | undefined;
@@ -32,7 +33,7 @@ export const ProductSelect: Component<ProductSelectProps> = (props) => {
     }));
 
     const products = createMemo(() => {
-        const raw = (productsQuery.data?.data ?? []) as unknown as Product[];
+        const raw = (safeQueryData(productsQuery)?.data ?? []) as unknown as Product[];
         if (props.excludeProductId) {
             return raw.filter(p => p.id !== props.excludeProductId);
         }

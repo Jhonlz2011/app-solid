@@ -15,6 +15,7 @@ import {
     invalidateRolesListCache,
     revokeAllUserSessions,
     revokeTenantUserSessions,
+    revokeTenantUsersSessionsBatch,
     isUserSuperadmin,
     assertNotSuperadmin,
     assertCanManageRole,
@@ -838,7 +839,7 @@ export async function batchDeleteUsers(userIds: string[], currentUserId: string,
             ));
 
         await Promise.all([
-            ...safeIds.map((id) => revokeTenantUserSessions(id, companyId)),
+            revokeTenantUsersSessionsBatch(safeIds, companyId),
             invalidateUsersRbacCache(safeIds, companyId),
             invalidateMembershipCache(organizationId, safeIds),
             invalidateUserFacetsCache(companyId),

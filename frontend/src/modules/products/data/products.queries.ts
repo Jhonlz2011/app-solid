@@ -22,7 +22,7 @@ export function useProducts(filters: () => ProductFilters) {
     const queryClient = useQueryClient();
     const query = createQuery(() => ({
         queryKey: productKeys.list(filters()),
-        queryFn: () => productsApi.list(filters()),
+        queryFn: ({ signal }) => productsApi.list(filters(), signal),
         staleTime: STALE_TIME.SHORT,
         gcTime: GC_TIME.DEFAULT,
         placeholderData: keepPreviousData,
@@ -69,7 +69,7 @@ export function useProductFacets(
 ) {
     return createQuery(() => ({
         queryKey: productKeys.facets(search(), columnFilters?.()),
-        queryFn: async (): Promise<FacetData> => {
+        queryFn: async ({ signal }): Promise<FacetData> => {
             const cf = columnFilters?.();
             const { data, error } = await api.products.facets.get({
                 query: {
@@ -79,8 +79,9 @@ export function useProductFacets(
                     productType: cf?.productType?.length ? cf.productType.join(',') : undefined,
                     isActive: cf?.isActive?.length ? cf.isActive.join(',') : undefined,
                 },
+                fetch: { signal },
             });
-            if (error) throwApiError(error);
+            if (error) throwApiError(error, signal);
             return data as unknown as FacetData;
         },
         staleTime: STALE_TIME.MEDIUM,
@@ -97,7 +98,7 @@ export function useProductFacets(
 export function useProduct(id: () => number | null | undefined) {
     return createQuery(() => ({
         queryKey: productKeys.detail(id() ?? 0),
-        queryFn: () => productsApi.get(id()!),
+        queryFn: ({ signal }) => productsApi.get(id()!, signal),
         enabled: Boolean(id() && id()! > 0),
         staleTime: STALE_TIME.MEDIUM,
         gcTime: GC_TIME.DEFAULT,
@@ -111,7 +112,7 @@ export function useProduct(id: () => number | null | undefined) {
 export function useCheckProductReferences(id: () => number | null | undefined, enabled: () => boolean) {
     return createQuery(() => ({
         queryKey: productKeys.references(id() ?? 0),
-        queryFn: async (): Promise<ProductReferences> => productsApi.canDelete(id()!),
+        queryFn: async ({ signal }): Promise<ProductReferences> => productsApi.canDelete(id()!, signal),
         enabled: enabled() && Boolean(id()),
         staleTime: 10_000,
         gcTime: GC_TIME.PREFLIGHT,

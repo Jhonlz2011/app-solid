@@ -66,12 +66,29 @@ const ProtectedLayout: Component = () => {
   return <MainLayout />;
 };
 
+// Memoized same-tenant guard key to skip redundant runPostAuthGuard on internal navigations
+let lastVerifiedGuardKey: string | null = null;
+export function resetRouterGuardCache(): void {
+  lastVerifiedGuardKey = null;
+}
+
 const layoutRoute = createRoute({
   getParentRoute: () => rootRoute,
   id: 'layout',
   beforeLoad: async ({ location }) => {
     const { actions } = await import('./modules/auth/store/auth.store');
-    const user = await actions.ensureSession({ forceCheck: true });
+    const cachedUser = await actions.ensureSession({ forceCheck: false });
+    const hasHandoff = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('handoff');
+    const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+    if (cachedUser && !hasHandoff && isEmailVerified(cachedUser)) {
+      const guardKey = `${cachedUser.id}:${cachedUser.companySlug ?? ''}:${host}`;
+      if (lastVerifiedGuardKey === guardKey) {
+        return;
+      }
+    }
+
+    const user = cachedUser ?? await actions.ensureSession({ forceCheck: true });
 
     const { getSafeRedirectPath, runPostAuthGuard } = await import('./modules/auth/utils/resolve-routing');
     // Compute safeTarget AFTER ensureSession so consumed ?handoff= tickets are already stripped
@@ -81,6 +98,7 @@ const layoutRoute = createRoute({
     const safeTarget = getSafeRedirectPath(currentHref);
 
     if (!user) {
+      lastVerifiedGuardKey = null;
       throw redirect({
         to: '/login',
         search: { redirect: safeTarget !== '/dashboard' ? safeTarget : undefined },
@@ -88,6 +106,7 @@ const layoutRoute = createRoute({
     }
 
     if (!isEmailVerified(user)) {
+      lastVerifiedGuardKey = null;
       throw redirect({ to: '/verify-email', search: {} });
     }
 
@@ -98,6 +117,7 @@ const layoutRoute = createRoute({
       isAuthPage: false,
       switchOrg: actions.switchOrganization,
     });
+    lastVerifiedGuardKey = `${user.id}:${user.companySlug ?? ''}:${host}`;
   },
   loader: async () => {
     const { actions } = await import('./shared/store/modules.store');
@@ -221,7 +241,7 @@ export const router = createRouter({
   },
   defaultPreload: 'intent',
   defaultPreloadDelay: 100,
-  defaultViewTransition: true,
+  defaultViewTransition: false,
   defaultPendingMs: 200,
   defaultPendingMinMs: 300,
   defaultErrorComponent: ({ error }) => {

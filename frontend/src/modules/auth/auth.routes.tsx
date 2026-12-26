@@ -20,8 +20,13 @@ export const createAuthRoutes = (rootRoute: any) => {
             }
 
             const { actions } = await import('./store/auth.store');
-            const isEntryAuthPage = location.pathname.startsWith('/login') || location.pathname.startsWith('/register');
-            const user = await actions.ensureSession({ forceCheck: isEntryAuthPage });
+            const params = new URLSearchParams(
+                typeof location.search === 'string'
+                    ? location.search
+                    : (typeof window !== 'undefined' ? window.location.search : ''),
+            );
+            const hasAuthSignalParam = params.has('session') || params.has('handoff');
+            const user = await actions.ensureSession({ forceCheck: hasAuthSignalParam });
             if (!user) return { postAuthDecision: undefined };
 
             // If an authenticated user with an existing company visits /register, route to /create-company

@@ -140,8 +140,7 @@ function stopHeartbeat() {
 // ─── Registro GLOBAL de listeners (se ejecuta al importar el módulo) ───────
 
 if (typeof window !== 'undefined') {
-  // Browser events: detección instantánea de cambios de interfaz de red
-  window.addEventListener('online', () => {
+  const handleOnline = () => {
     // El browser dice que hay red. Verificamos con un health check real.
     checkConnectivity().then(up => {
       if (up) {
@@ -151,28 +150,43 @@ if (typeof window !== 'undefined') {
         startHeartbeat();
       }
     });
-  });
+  };
 
-  window.addEventListener('offline', () => {
+  const handleOffline = () => {
     markOffline();
-  });
+  };
 
   // Al regresar a la pestaña (ej. vuelta de redirect OAuth Microsoft/Google),
   // si quedó marcado offline por transición de red, verificar inmediatamente.
+  const handleVisibilityChange = () => {
+    if (document.visibilityState === 'visible' && !isOnline() && navigator.onLine) {
+      checkConnectivity().then((up) => {
+        if (up) markOnline();
+      });
+    }
+  };
+
+  window.addEventListener('online', handleOnline);
+  window.addEventListener('offline', handleOffline);
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && !isOnline() && navigator.onLine) {
-        checkConnectivity().then((up) => {
-          if (up) markOnline();
-        });
-      }
-    });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
   }
 
   // Si arrancamos offline, iniciar heartbeat
-  if (!navigator.onLine) {
-    // Dar un tick para que los módulos se inicialicen
-    setTimeout(() => markOffline(), 0);
+  const initialOfflineTimer = !navigator.onLine
+    ? setTimeout(() => markOffline(), 0)
+    : null;
+
+  if (import.meta.hot) {
+    import.meta.hot.dispose(() => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (initialOfflineTimer !== null) clearTimeout(initialOfflineTimer);
+      stopHeartbeat();
+    });
   }
 }
 

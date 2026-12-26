@@ -1,6 +1,6 @@
 import { adminDb, type Tx } from '../../core/db';
-import { authUsers as users, companies, sriEstablishments, entities, authUserRoles, authRoles, authRolePermissions, organization, member, saasPlans, saasPlanFeatures } from '@app/schema/tables';
-import { eq, and, sql } from '@app/schema';
+import { authUsers as users, companies, sriEstablishments, entities, authUserRoles, authRoles, authRolePermissions, organization, member, saasPlans, saasPlanFeatures, saasTenantSubscriptions } from '@app/schema/tables';
+import { eq, and, inArray, sql } from '@app/schema';
 import { SAAS_PLAN_IDS, type SaasPlanId, type TaxRegimeType } from '@app/schema/enums';
 import { normalizeTenantSlug } from '@app/schema/utils';
 import { DomainError } from '../../core/errors';
@@ -18,6 +18,7 @@ import { auth } from '../../config/better-auth';
 import { env } from '../../config/env';
 import { redis } from '../../core/cache/redis';
 import { invalidateMembershipCache } from '../../core/cache/auth-cache';
+import { invalidateTenantCache } from '../../core/spa';
 
 // ============================================================================
 // SHARED TYPES
@@ -98,27 +99,58 @@ async function provisionTenant(
 
   // Serialize tenant creation per user so concurrent onboarding cannot
   // bypass max_companies. Only count organizations owned by this user (not invited memberships).
+  // Evaluate quota against the user's EXISTING active/trial owned subscriptions (never requestedPlanId).
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`tenant-quota:${ownerInfo.userId}`}))`);
-  const [maxCompaniesRow] = await tx
-    .select({ maxCompanies: saasPlanFeatures.value_numeric })
-    .from(saasPlanFeatures)
-    .where(and(
-      eq(saasPlanFeatures.plan_id, requestedPlanId),
-      eq(saasPlanFeatures.feature_code, 'max_companies'),
-    ))
-    .limit(1);
-  const [ownedCompanies] = await tx
-    .select({ count: sql<number>`count(distinct ${companies.id})::int` })
+  const ownedSubscriptions = await tx
+    .select({
+      companyId: companies.id,
+      status: saasTenantSubscriptions.status,
+      maxCompanies: saasPlanFeatures.value_numeric,
+    })
     .from(member)
     .innerJoin(companies, eq(companies.organization_id, member.organizationId))
+    .leftJoin(
+      saasTenantSubscriptions,
+      and(
+        eq(saasTenantSubscriptions.company_id, companies.id),
+        inArray(saasTenantSubscriptions.status, ['ACTIVE', 'TRIAL']),
+      ),
+    )
+    .leftJoin(
+      saasPlanFeatures,
+      and(
+        eq(saasPlanFeatures.plan_id, saasTenantSubscriptions.plan_id),
+        eq(saasPlanFeatures.feature_code, 'max_companies'),
+      ),
+    )
     .where(and(
       eq(member.userId, ownerInfo.userId),
       eq(member.role, 'owner'),
       eq(member.status, 'ACTIVE'),
     ));
-  const maxCompanies = Number(maxCompaniesRow?.maxCompanies ?? 1);
-  if (maxCompanies !== -1 && Number(ownedCompanies?.count ?? 0) >= maxCompanies) {
-    throw new DomainError('Has alcanzado el límite de empresas permitido por el plan seleccionado', 403, { code: 'PLAN_LIMIT_EXCEEDED' });
+
+  const ownedCompanyIds = new Set(ownedSubscriptions.map((row) => row.companyId));
+  const ownedCount = ownedCompanyIds.size;
+
+  if (ownedCount > 0) {
+    let effectiveMaxCompanies = 1;
+    let hasUnlimited = false;
+
+    for (const row of ownedSubscriptions) {
+      if (row.maxCompanies === null || row.maxCompanies === undefined) continue;
+      const limit = Number(row.maxCompanies);
+      if (limit === -1) {
+        hasUnlimited = true;
+        break;
+      }
+      if (Number.isFinite(limit) && limit > effectiveMaxCompanies) {
+        effectiveMaxCompanies = limit;
+      }
+    }
+
+    if (!hasUnlimited && ownedCount >= effectiveMaxCompanies) {
+      throw new DomainError('Has alcanzado el límite de empresas permitido por tu suscripción actual', 403, { code: 'PLAN_LIMIT_EXCEEDED' });
+    }
   }
 
   // 1. Validate slug & RUC uniqueness
@@ -379,6 +411,7 @@ export async function register(
     );
   }
 
+  invalidateTenantCache(result.company.slug);
   await invalidateMembershipCache(result.company.organizationId, result.user.id);
   return result;
 }
@@ -441,6 +474,7 @@ export async function onboardTenant(
     };
   });
 
+  invalidateTenantCache(result.company.slug);
   await invalidateMembershipCache(result.company.organizationId, result.user.id);
   return result;
 }

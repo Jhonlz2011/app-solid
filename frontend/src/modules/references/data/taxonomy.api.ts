@@ -24,7 +24,7 @@ export const taxonomyApi = {
      * Search reference taxonomy categories by query string (minimum 1 char).
      * e.g. /api/references/taxonomy/categories?q=camisetas&limit=10
      */
-    searchCategories: async (q: string, limit?: number): Promise<TaxonomyCategoryResponseType[]> => {
+    searchCategories: async (q: string, limit?: number, signal?: AbortSignal): Promise<TaxonomyCategoryResponseType[]> => {
         const query = q.trim();
         if (!query) return [];
 
@@ -33,9 +33,10 @@ export const taxonomyApi = {
                 q: query,
                 limit: limit !== undefined ? limit : undefined,
             },
+            fetch: { signal },
         });
 
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return (data || []) as TaxonomyCategoryResponseType[];
     },
 
@@ -43,11 +44,11 @@ export const taxonomyApi = {
      * Fetch recommended variant axes (attributes) and canonical values for a category.
      * e.g. /api/references/taxonomy/categories/12/attributes -> [ { name: 'Color', values: [...] }, { name: 'Talla' } ]
      */
-    getCategoryAttributes: async (id: number): Promise<TaxonomyAttributeResponseType[]> => {
+    getCategoryAttributes: async (id: number, signal?: AbortSignal): Promise<TaxonomyAttributeResponseType[]> => {
         if (!id || id <= 0) return [];
 
-        const { data, error } = await api.references.taxonomy.categories({ id }).attributes.get();
-        if (error) throwApiError(error);
+        const { data, error } = await api.references.taxonomy.categories({ id }).attributes.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data || []) as TaxonomyAttributeResponseType[];
     },
 };

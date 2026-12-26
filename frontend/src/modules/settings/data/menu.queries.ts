@@ -6,7 +6,7 @@ import { menuKeys } from './menu.keys';
 export function useTenantMenuItems() {
     return createQuery(() => ({
         queryKey: menuKeys.list(),
-        queryFn: () => menuApi.list(),
+        queryFn: ({ signal }) => menuApi.list(signal),
         staleTime: STALE_TIME.MEDIUM,
         gcTime: GC_TIME.DEFAULT,
     }));

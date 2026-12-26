@@ -18,6 +18,7 @@ import { Autocomplete } from '@form/Autocomplete';
 import { CloseIcon } from '@icons/CloseIcon';
 import { UserIcon } from '@icons/UserIcon';
 import Button from '@form/Button';
+import { safeQueryData } from '@shared/utils/query-data';
 
 export interface EntitySelectProps<TValue extends string | null | undefined = string | null | undefined> {
     value?: TValue;
@@ -72,7 +73,7 @@ export function EntitySelect<TValue extends string | null | undefined = string |
     }));
 
     const entityList = createMemo(() => {
-        const raw = entitiesQuery.data || [];
+        const raw = safeQueryData(entitiesQuery) || [];
         if (props.excludeEntityId) {
             return raw.filter((e) => e.id !== props.excludeEntityId);
         }

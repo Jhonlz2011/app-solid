@@ -25,7 +25,7 @@ export interface UseEntityPickerOptions {
 export function useEntityPicker(options: () => UseEntityPickerOptions = () => ({})) {
     return createQuery(() => ({
         queryKey: ['entities', 'picker', options()] as const,
-        queryFn: async () => {
+        queryFn: async ({ signal }) => {
             const opts = options();
             const { data, error } = await api.entities.get({
                 query: {
@@ -38,8 +38,9 @@ export function useEntityPicker(options: () => UseEntityPickerOptions = () => ({
                     isCarrier: opts.isCarrier,
                     isActive: opts.isActive,
                 },
+                fetch: { signal },
             });
-            if (error) throwApiError(error);
+            if (error) throwApiError(error, signal);
             return (data || []) as EntityPickerType[];
         },
         staleTime: STALE_TIME.MEDIUM,
@@ -55,7 +56,7 @@ export function createEntityQueries(api: EntityApi, keys: EntityKeys, facetsEndp
             const queryClient = useQueryClient();
             const query = createQuery(() => ({
                 queryKey: keys.list(filters()),
-                queryFn: () => api.list(filters()),
+                queryFn: ({ signal }) => api.list(filters(), signal),
                 staleTime: STALE_TIME.SHORT,
                 gcTime: GC_TIME.DEFAULT,
                 placeholderData: keepPreviousData,
@@ -89,13 +90,13 @@ export function createEntityQueries(api: EntityApi, keys: EntityKeys, facetsEndp
         useInfinite: (filters: () => Omit<EntityFilters, 'cursor' | 'direction'>) => {
             return createInfiniteQuery(() => ({
                 queryKey: [...keys.lists(), 'infinite', filters()] as const,
-                queryFn: async ({ pageParam }: { pageParam: string | undefined }) => {
+                queryFn: async ({ pageParam, signal }: { pageParam: string | undefined; signal: AbortSignal }) => {
                     return api.list({
                         ...filters(),
                         cursor: pageParam,
                         direction: pageParam ? 'next' : 'first',
                         limit: 20,
-                    });
+                    }, signal);
                 },
                 getNextPageParam: (lastPage) =>
                     lastPage.meta.hasNextPage ? lastPage.meta.nextCursor ?? undefined : undefined,
@@ -116,7 +117,7 @@ export function createEntityQueries(api: EntityApi, keys: EntityKeys, facetsEndp
         ) => {
             return createQuery(() => ({
                 queryKey: keys.facets(search(), columnFilters?.()),
-                queryFn: async (): Promise<FacetData> => {
+                queryFn: async ({ signal }): Promise<FacetData> => {
                     const cf = columnFilters?.();
                     const { data, error } = await facetsEndpoint.get({
                         query: {
@@ -126,8 +127,9 @@ export function createEntityQueries(api: EntityApi, keys: EntityKeys, facetsEndp
                             isActive: cf?.isActive?.length ? cf.isActive.join(',') : undefined,
                             businessName: cf?.businessName?.length ? cf.businessName.join(',') : undefined,
                         },
+                        fetch: { signal },
                     });
-                    if (error) throwApiError(error);
+                    if (error) throwApiError(error, signal);
                     return data as unknown as FacetData;
                 },
                 staleTime: STALE_TIME.MEDIUM,
@@ -140,7 +142,7 @@ export function createEntityQueries(api: EntityApi, keys: EntityKeys, facetsEndp
         useDetail: (id: () => string | null | undefined, enabled?: () => boolean) => {
             return createQuery(() => ({
                 queryKey: keys.detail(id() ?? ''),
-                queryFn: () => api.get(id()!),
+                queryFn: ({ signal }) => api.get(id()!, signal),
                 enabled: (enabled ? enabled() : true) && Boolean(id()),
                 staleTime: STALE_TIME.MEDIUM,
                 gcTime: GC_TIME.DEFAULT,
@@ -150,8 +152,8 @@ export function createEntityQueries(api: EntityApi, keys: EntityKeys, facetsEndp
         useCheckReferences: (id: () => string | null | undefined, enabled: () => boolean) => {
             return createQuery(() => ({
                 queryKey: [...keys.all, 'can-delete', id() ?? ''],
-                queryFn: async (): Promise<EntityReferencesType> => {
-                    return api.canDelete(id()!);
+                queryFn: async ({ signal }): Promise<EntityReferencesType> => {
+                    return api.canDelete(id()!, signal);
                 },
                 enabled: enabled() && Boolean(id()),
                 staleTime: 10_000,

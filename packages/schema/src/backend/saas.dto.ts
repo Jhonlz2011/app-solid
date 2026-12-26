@@ -68,11 +68,17 @@ export const TenantSubscriptionUsersSchema = Type.Object({
     accountantAssigned: Type.Boolean(),
 });
 
+export const TenantSubscriptionResourceQuotaSchema = Type.Object({
+    active: Type.Number(),
+    max: Type.Number(),
+});
+
 export const TenantSubscriptionSriSchema = Type.Object({
     monthlyLimit: Type.Number(),
     monthlyUsed: Type.Number(),
     prepaidBalance: Type.Number(),
     unlimited: Type.Boolean(),
+    interval: Type.Optional(Type.Union([Type.Literal('MONTHLY'), Type.Literal('YEARLY')])),
 });
 
 export const TenantSubscriptionStorageSchema = Type.Object({
@@ -98,6 +104,8 @@ export const TenantSubscriptionDetailResponseSchema = Type.Object({
     sriDocuments: TenantSubscriptionSriSchema,
     storage: TenantSubscriptionStorageSchema,
     pos: TenantSubscriptionPosSchema,
+    products: Type.Optional(TenantSubscriptionResourceQuotaSchema),
+    warehouses: Type.Optional(TenantSubscriptionResourceQuotaSchema),
     features: Type.Record(Type.String(), Type.Union([Type.Boolean(), Type.Number(), Type.String()])),
 });
 export type TenantSubscriptionDetailResponseType = Static<typeof TenantSubscriptionDetailResponseSchema>;

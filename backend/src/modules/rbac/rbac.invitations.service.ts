@@ -405,6 +405,13 @@ export async function acceptUserInvitation(data: { token: string; email: string;
     const invitationPrefix = `invitation:${normalizedEmail}:`;
     const tokenHash = hashInvitationToken(data.token.trim());
 
+    // Pre-hash password outside the DB transaction so Argon2id CPU work
+    // never holds a pooled connection or pg_advisory_xact_lock.
+    const preHashedPassword =
+        typeof data.password === 'string' && data.password.length >= 8
+            ? await hashPassword(data.password)
+            : null;
+
     const result = await adminDb.transaction(async (tx) => {
         // Delete-and-return is the atomic one-use claim. If any subsequent
         // validation fails, the transaction rolls back and the invitation
@@ -480,11 +487,10 @@ export async function acceptUserInvitation(data: { token: string; email: string;
 
         if (!isExistingUser) {
             // Preserve exact password bytes (never .trim() passwords)
-            if (typeof data.password !== 'string' || data.password.length < 8) {
+            if (!preHashedPassword) {
                 throw new DomainError('Debes definir una contraseña de al menos 8 caracteres', 400);
             }
-            const newPasswordHash = await hashPassword(data.password);
-            await replaceCredentialPassword(tx, targetUser.id, newPasswordHash);
+            await replaceCredentialPassword(tx, targetUser.id, preHashedPassword);
 
             await tx.update(authUsers)
                 .set({ emailVerified: true, is_active: true, updatedAt: new Date() })

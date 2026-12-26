@@ -477,6 +477,14 @@ export function TreeSelect<T>(props: TreeSelectProps<T>) {
     }
   });
 
+  // Track transient timers for cleanup on unmount
+  let scrollIntoViewTimer: ReturnType<typeof setTimeout> | undefined;
+  let blurTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (scrollIntoViewTimer) clearTimeout(scrollIntoViewTimer);
+    if (blurTimer) clearTimeout(blurTimer);
+  });
+
   // Auto-highlight active option or top option upon opening dropdown
   createEffect(() => {
     if (isOpen()) {
@@ -490,7 +498,8 @@ export function TreeSelect<T>(props: TreeSelectProps<T>) {
           if (idx !== -1) {
             setHighlightedIndex(idx);
             setLastKeyboardNavTime(Date.now());
-            setTimeout(() => {
+            if (scrollIntoViewTimer) clearTimeout(scrollIntoViewTimer);
+            scrollIntoViewTimer = setTimeout(() => {
               const container = scrollContainer();
               const el = container?.querySelector(
                 `[data-index="${idx}"]`,
@@ -615,7 +624,8 @@ export function TreeSelect<T>(props: TreeSelectProps<T>) {
   };
 
   const handleInputBlur = () => {
-    setTimeout(() => {
+    if (blurTimer) clearTimeout(blurTimer);
+    blurTimer = setTimeout(() => {
       setIsFocused(false);
       setIsSelectedState(!!props.value && Number(props.value) > 0);
       if (!isSelectedState()) {

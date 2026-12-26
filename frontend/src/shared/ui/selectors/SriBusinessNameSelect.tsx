@@ -8,6 +8,7 @@ import { useSriSearchByName } from '@modules/sri/sri.queries';
 import type { SriSearchResult } from '@modules/sri/sri.types';
 import { Autocomplete } from '@form/Autocomplete';
 import type { FieldLike } from '@shared/ui/form/form.types';
+import { safeQueryData } from '@shared/utils/query-data';
 
 export interface SriBusinessNameSelectProps {
     value: string;
@@ -88,7 +89,7 @@ export const SriBusinessNameSelect: Component<SriBusinessNameSelectProps> = (pro
                 value={localQuery()}
                 onInputChange={handleInputChange}
                 onSearchAction={handleSearchAction}
-                options={localQuery().length >= 3 ? (nameSearch.data ?? []) : []}
+                options={localQuery().length >= 3 ? (safeQueryData(nameSearch) ?? []) : []}
                 optionValue={(opt) => opt.ruc}
                 optionLabel={(opt) => opt.razonSocial}
                 itemRenderer={(opt) => (

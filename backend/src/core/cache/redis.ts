@@ -203,7 +203,14 @@ export async function subscribeToChannel(
       console.log(`📡 Suscrito al canal: ${channel}`);
     }
   } catch (error) {
-    channelHandlers.get(channel)?.delete(callback);
+    const handlers = channelHandlers.get(channel);
+    if (handlers) {
+      handlers.delete(callback);
+      if (handlers.size === 0) {
+        channelHandlers.delete(channel);
+        channelDispatchers.delete(channel);
+      }
+    }
     console.error(`❌ Error al suscribirse a ${channel}:`, error);
     throw error;
   }
@@ -263,7 +270,14 @@ export async function subscribeToPattern(
       console.log(`📡 Suscrito al patrón: ${pattern}`);
     }
   } catch (error) {
-    patternHandlers.get(pattern)?.delete(callback);
+    const handlers = patternHandlers.get(pattern);
+    if (handlers) {
+      handlers.delete(callback);
+      if (handlers.size === 0) {
+        patternHandlers.delete(pattern);
+        patternDispatchers.delete(pattern);
+      }
+    }
     console.error(`❌ Error al suscribirse al patrón ${pattern}:`, error);
     throw error;
   }

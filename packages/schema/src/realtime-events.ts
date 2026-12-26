@@ -29,6 +29,7 @@ export const RealtimeEvents = {
         BRANDING_UPDATED: 'company:branding_updated',
         PROFILE_UPDATED: 'company:profile_updated',
         FISCAL_UPDATED: 'company:fiscal_updated',
+        SUBSCRIPTION_UPDATED: 'company:subscription_updated',
     },
     VEHICLE: {
         CREATED: 'vehicle:created',

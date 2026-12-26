@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/solid-query';
 import { toast } from 'solid-sonner';
 import { useProfile, useMySessions } from '../data/profile.queries';
 import { useUpdateProfile, useChangeEmail, useChangePassword } from '../data/profile.mutations';
+import { safeQueryData } from '@shared/utils/query-data';
 import { profileKeys } from '../data/profile.keys';
 import { ScrollArea } from '@/layout/components/ScrollArea';
 import { ProfileHeader, ProfileHeaderSkeleton } from '../components/ProfileHeader';
@@ -53,8 +54,8 @@ const ProfilePage: Component = () => {
     const changePasswordMutation = useChangePassword();
 
     // Stable profile reference - prevents re-renders on refetch when data hasn't changed
-    const profile = createMemo(() => profileQuery.data);
-    const sessionsCount = () => sessionsQuery.data?.length;
+    const profile = createMemo(() => safeQueryData(profileQuery));
+    const sessionsCount = () => safeQueryData(sessionsQuery)?.length;
 
     // Listen for profile and session updates from other tabs (via BroadcastChannel) and SSE (cross-device)
     onMount(() => {

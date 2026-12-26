@@ -14,7 +14,7 @@ import type {
 // =============================================================================
 
 export const brandsApi = {
-    list: async (params: BrandFilters = {}): Promise<PaginatedResult<BrandItem>> => {
+    list: async (params: BrandFilters = {}, signal?: AbortSignal): Promise<PaginatedResult<BrandItem>> => {
         const { data, error } = await api.brands.get({
             query: {
                 cursor: params.cursor,
@@ -26,22 +26,23 @@ export const brandsApi = {
                 page: params.page,
                 isActive: params.isActive?.join(','),
             },
+            fetch: { signal },
         });
-        if (error) throwApiError(error);
+        if (error) throwApiError(error, signal);
         return data as PaginatedResult<BrandItem>;
     },
 
     /** Get single brand by ID */
-    get: async (id: number): Promise<BrandItem> => {
-        const { data, error } = await api.brands({ id }).get();
-        if (error) throwApiError(error);
+    get: async (id: number, signal?: AbortSignal): Promise<BrandItem> => {
+        const { data, error } = await api.brands({ id }).get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return data as BrandItem;
     },
 
     /** Simple list for selectors (all active) */
-    listAll: async (): Promise<BrandItem[]> => {
-        const { data, error } = await api.brands.all.get();
-        if (error) throwApiError(error);
+    listAll: async (signal?: AbortSignal): Promise<BrandItem[]> => {
+        const { data, error } = await api.brands.all.get({ fetch: { signal } });
+        if (error) throwApiError(error, signal);
         return (data as BrandItem[]) || [];
     },
 

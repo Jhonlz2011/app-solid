@@ -8,6 +8,7 @@ import { ListItemSkeleton } from '@display/SkeletonLoader';
 import ErrorState from '@/shared/ui/display/ErrorState';
 import { UserHistoryIcon } from '@icons/UserHistoryIcon';
 import { useUserAuditLog } from '../../data/users.queries';
+import { safeQueryData } from '@shared/utils/query-data';
 
 // ─── Inline Diff Table ───────────────────────────────────────────────────────
 
@@ -66,8 +67,8 @@ const UserActivityTab: Component<{ userId: string }> = (props) => {
     const [expandedIds, setExpandedIds] = createSignal<Set<string>>(new Set());
     const auditQuery = useUserAuditLog(() => props.userId, page);
 
-    const entries = () => auditQuery.data?.data ?? [];
-    const meta = () => auditQuery.data?.meta;
+    const entries = () => safeQueryData(auditQuery)?.data ?? [];
+    const meta = () => safeQueryData(auditQuery)?.meta;
     const isLoading = () => auditQuery.isLoading;
 
     const toggleExpand = (id: string) => {

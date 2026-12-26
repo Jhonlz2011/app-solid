@@ -78,18 +78,22 @@ export const brandsService = {
 
     /** Get single brand by ID (regardless of active status) */
     async getById(id: number, companyId: number): Promise<BrandItem> {
-        const [brand] = await db.select().from(brands)
-            .where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
-        if (!brand) throw new DomainError('Marca no encontrada', 404);
-        return brand;
+        return withTenantContext({ companyId }, async (tx) => {
+            const [brand] = await tx.select().from(brands)
+                .where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
+            if (!brand) throw new DomainError('Marca no encontrada', 404);
+            return brand;
+        });
     },
 
     /** Simple list (all active brands, for selectors/autocomplete) */
     async listAll(companyId: number): Promise<BrandItem[]> {
         return cacheService.getOrSet(`brands:c${companyId}:all`, async () => {
-            return db.select().from(brands)
-                .where(and(eq(brands.company_id, companyId), eq(brands.is_active, true)))
-                .orderBy(asc(brands.name));
+            return withTenantContext({ companyId }, async (tx) => {
+                return tx.select().from(brands)
+                    .where(and(eq(brands.company_id, companyId), eq(brands.is_active, true)))
+                    .orderBy(asc(brands.name));
+            });
         }, 3600);
     },
 
@@ -100,7 +104,10 @@ export const brandsService = {
                 company_id: companyId,
             }).returning();
 
-            await cacheService.invalidate(`brands:c${companyId}:*`);
+            await Promise.all([
+                cacheService.del(`brands:c${companyId}:all`),
+                cacheService.bumpNamespaceVersion(`brands:c${companyId}`),
+            ]);
             broadcastToTenant(
                 companyId,
                 RealtimeEvents.ENTITY.CREATED,
@@ -119,7 +126,10 @@ export const brandsService = {
                 .returning();
 
             if (!updated) throw new DomainError('Marca no encontrada', 404);
-            await cacheService.invalidate(`brands:c${companyId}:*`);
+            await Promise.all([
+                cacheService.del(`brands:c${companyId}:all`),
+                cacheService.bumpNamespaceVersion(`brands:c${companyId}`),
+            ]);
             broadcastToTenant(
                 companyId,
                 RealtimeEvents.ENTITY.UPDATED,
@@ -138,7 +148,10 @@ export const brandsService = {
                 .returning();
 
             if (!updated) throw new DomainError('Marca no encontrada', 404);
-            await cacheService.invalidate(`brands:c${companyId}:*`);
+            await Promise.all([
+                cacheService.del(`brands:c${companyId}:all`),
+                cacheService.bumpNamespaceVersion(`brands:c${companyId}`),
+            ]);
             broadcastToTenant(
                 companyId,
                 RealtimeEvents.ENTITY.UPDATED,
@@ -157,7 +170,10 @@ export const brandsService = {
                 .returning();
 
             if (!updated) throw new DomainError('Marca no encontrada', 404);
-            await cacheService.invalidate(`brands:c${companyId}:*`);
+            await Promise.all([
+                cacheService.del(`brands:c${companyId}:all`),
+                cacheService.bumpNamespaceVersion(`brands:c${companyId}`),
+            ]);
             broadcastToTenant(
                 companyId,
                 RealtimeEvents.ENTITY.UPDATED,
@@ -170,31 +186,38 @@ export const brandsService = {
 
     /** Check references to a brand across products */
     async checkReferences(id: number, companyId: number): Promise<BrandReferencesType> {
-        const [brand] = await db.select({ id: brands.id }).from(brands)
-            .where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
-        if (!brand) throw new DomainError('Marca no encontrada', 404);
+        return withTenantContext({ companyId }, async (tx) => {
+            const [brand] = await tx.select({ id: brands.id }).from(brands)
+                .where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
+            if (!brand) throw new DomainError('Marca no encontrada', 404);
 
-        const [{ count }] = await db
-            .select({ count: sql<number>`count(*)`.mapWith(Number) })
-            .from(products)
-            .where(and(eq(products.brand_id, id), eq(products.company_id, companyId)));
+            const [{ count }] = await tx
+                .select({ count: sql<number>`count(*)`.mapWith(Number) })
+                .from(products)
+                .where(and(eq(products.brand_id, id), eq(products.company_id, companyId)));
 
-        return { products: count, total: count };
+            return { products: count, total: count };
+        });
     },
 
     /** Hard delete a brand — blocks if references exist */
     async hardDelete(id: number, companyId: number, clientId?: string): Promise<{ success: boolean }> {
-        const [existing] = await db.select().from(brands)
-            .where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
-        if (!existing) throw new DomainError('Marca no encontrada', 404);
+        await withTenantContext({ companyId }, async (tx) => {
+            const [existing] = await tx.select().from(brands)
+                .where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
+            if (!existing) throw new DomainError('Marca no encontrada', 404);
 
-        const refs = await brandsService.checkReferences(id, companyId);
-        if (refs.total > 0) {
-            throw new DomainError('No se puede eliminar: la marca tiene productos vinculados', 409);
-        }
+            const refs = await brandsService.checkReferences(id, companyId);
+            if (refs.total > 0) {
+                throw new DomainError('No se puede eliminar: la marca tiene productos vinculados', 409);
+            }
 
-        await db.delete(brands).where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
-        await cacheService.invalidate(`brands:c${companyId}:*`);
+            await tx.delete(brands).where(and(eq(brands.id, id), eq(brands.company_id, companyId)));
+        });
+        await Promise.all([
+            cacheService.del(`brands:c${companyId}:all`),
+            cacheService.bumpNamespaceVersion(`brands:c${companyId}`),
+        ]);
         broadcastToTenant(
             companyId,
             RealtimeEvents.ENTITY.DELETED,
@@ -212,7 +235,10 @@ export const brandsService = {
                 .where(and(eq(brands.company_id, companyId), eq(brands.is_active, true), inArray(brands.id, ids)))
                 .returning();
 
-            await cacheService.invalidate(`brands:c${companyId}:*`);
+            await Promise.all([
+                cacheService.del(`brands:c${companyId}:all`),
+                cacheService.bumpNamespaceVersion(`brands:c${companyId}`),
+            ]);
             for (const b of updated) {
                 broadcastToTenant(
                     companyId,
@@ -233,7 +259,10 @@ export const brandsService = {
                 .where(and(eq(brands.company_id, companyId), eq(brands.is_active, false), inArray(brands.id, ids)))
                 .returning();
 
-            await cacheService.invalidate(`brands:c${companyId}:*`);
+            await Promise.all([
+                cacheService.del(`brands:c${companyId}:all`),
+                cacheService.bumpNamespaceVersion(`brands:c${companyId}`),
+            ]);
             for (const b of updated) {
                 broadcastToTenant(
                     companyId,

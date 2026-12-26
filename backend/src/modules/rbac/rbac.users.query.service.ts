@@ -232,7 +232,8 @@ export async function getAllUsersWithRoles(filters: UsersListFilters = {}, compa
 export async function getUserFacets(filters: { search?: string; isActive?: string[]; roles?: string[] }, companyId: number) {
     const organizationId = await getTenantOrganizationId(companyId);
     const filterHash = Bun.hash(JSON.stringify(filters)).toString(36);
-    const cacheKey = `rbac:facets:users:${companyId}:${filterHash}`;
+    const ver = await cacheService.getNamespaceVersion(`rbac:facets:users:${companyId}`);
+    const cacheKey = `rbac:facets:users:${companyId}:v${ver}:${filterHash}`;
 
     return cacheService.getOrSet(cacheKey, async () => {
         return withTenantContext({ companyId }, async (tx) => {

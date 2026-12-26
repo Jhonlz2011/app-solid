@@ -1,18 +1,114 @@
 import { publishToChannel, subscribeToChannel, subscribeToPattern } from '../cache/redis';
 import { getTenantRoom, getCompanyRoom, getUserRoom } from '@app/schema/realtime-events';
 
+// --- CONSTANTS ---
+export const MAX_SSE_CONNECTIONS_PER_USER = 8;
+export const MAX_SSE_CONNECTIONS_GLOBAL = 2000;
+export const SSE_HEARTBEAT_INTERVAL_MS = 25_000;
+
 // --- TYPES ---
 export interface SseClient {
     controller: ReadableStreamDefaultController<string>;
     rooms: Set<string>;
     userId: string | null;
     companyId: number | null;
-    pingInterval: ReturnType<typeof setInterval>;
+    pingInterval?: ReturnType<typeof setInterval>;
+    connectedAt?: number;
 }
 
 // --- STATE ---
 export const clients = new Map<string, SseClient>();
 export const roomIndex = new Map<string, Set<string>>();
+let sharedHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+function isControllerBackpressured(controller: ReadableStreamDefaultController<string>): boolean {
+    return typeof controller.desiredSize === 'number' && controller.desiredSize <= 0;
+}
+
+function safeCloseController(controller: ReadableStreamDefaultController<string>): void {
+    try {
+        controller.close();
+    } catch {
+        /* ignore already closed controller */
+    }
+}
+
+export function ensureSharedHeartbeat(): void {
+    if (sharedHeartbeatTimer) return;
+    sharedHeartbeatTimer = setInterval(() => {
+        if (clients.size === 0) {
+            stopSharedHeartbeatIfIdle();
+            return;
+        }
+        const heartbeatMessage = `event: heartbeat\ndata: ${Date.now()}\n\n`;
+        for (const [clientId, client] of Array.from(clients.entries())) {
+            if (isControllerBackpressured(client.controller)) {
+                cleanupClient(clientId, client);
+                safeCloseController(client.controller);
+                continue;
+            }
+            try {
+                client.controller.enqueue(heartbeatMessage);
+            } catch {
+                cleanupClient(clientId, client);
+                safeCloseController(client.controller);
+            }
+        }
+    }, SSE_HEARTBEAT_INTERVAL_MS);
+    if (typeof (sharedHeartbeatTimer as { unref?: () => void }).unref === 'function') {
+        (sharedHeartbeatTimer as { unref: () => void }).unref();
+    }
+}
+
+function stopSharedHeartbeatIfIdle(): void {
+    if (clients.size === 0 && sharedHeartbeatTimer) {
+        clearInterval(sharedHeartbeatTimer);
+        sharedHeartbeatTimer = null;
+    }
+}
+
+/**
+ * Enforces the maximum number of concurrent SSE connections for a single user
+ * by evicting the oldest connections first.
+ */
+export function enforcePerUserSseCap(userId: string, maxPerUser = MAX_SSE_CONNECTIONS_PER_USER): number {
+    if (!userId || maxPerUser < 1) return 0;
+    const userEntries: Array<[string, SseClient]> = [];
+    for (const [id, client] of clients.entries()) {
+        if (client.userId === userId) {
+            userEntries.push([id, client]);
+        }
+    }
+    if (userEntries.length < maxPerUser) return 0;
+
+    userEntries.sort((a, b) => (a[1].connectedAt ?? 0) - (b[1].connectedAt ?? 0));
+    const evictCount = userEntries.length - maxPerUser + 1;
+    let evicted = 0;
+    for (let i = 0; i < evictCount; i++) {
+        const [evictId, evictClient] = userEntries[i];
+        if (cleanupClient(evictId, evictClient)) {
+            safeCloseController(evictClient.controller);
+            evicted++;
+        }
+    }
+    return evicted;
+}
+
+/**
+ * Gracefully disconnects every active SSE stream and clears the shared heartbeat timer.
+ */
+export function closeAllSseClients(): void {
+    if (sharedHeartbeatTimer) {
+        clearInterval(sharedHeartbeatTimer);
+        sharedHeartbeatTimer = null;
+    }
+    for (const [, client] of Array.from(clients.entries())) {
+        if (client.pingInterval) clearInterval(client.pingInterval);
+        safeCloseController(client.controller);
+    }
+    clients.clear();
+    roomIndex.clear();
+}
 
 // --- HELPERS ---
 export function addToRoomIndex(clientId: string, room: string): void {
@@ -48,16 +144,18 @@ export function removeClientFromAllRooms(clientId: string, rooms: Set<string>): 
 export function cleanupClient(clientId: string, expectedClient?: SseClient): boolean {
     const current = clients.get(clientId);
     if (!current) {
-        if (expectedClient) clearInterval(expectedClient.pingInterval);
+        if (expectedClient?.pingInterval) clearInterval(expectedClient.pingInterval);
+        stopSharedHeartbeatIfIdle();
         return false;
     }
     if (expectedClient && current !== expectedClient) {
-        clearInterval(expectedClient.pingInterval);
+        if (expectedClient.pingInterval) clearInterval(expectedClient.pingInterval);
         return false;
     }
-    clearInterval(current.pingInterval);
+    if (current.pingInterval) clearInterval(current.pingInterval);
     removeClientFromAllRooms(clientId, current.rooms);
     clients.delete(clientId);
+    stopSharedHeartbeatIfIdle();
     return true;
 }
 
@@ -190,10 +288,16 @@ export function broadcastLocal(event: string, data: unknown, room: string = '*')
     for (const clientId of targetIds) {
         const client = clients.get(clientId);
         if (!client) continue;
+        if (isControllerBackpressured(client.controller)) {
+            cleanupClient(clientId, client);
+            safeCloseController(client.controller);
+            continue;
+        }
         try {
             client.controller.enqueue(sseMessage);
         } catch {
             cleanupClient(clientId, client);
+            safeCloseController(client.controller);
         }
     }
 }

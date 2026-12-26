@@ -19,34 +19,60 @@ export interface MfaStepUpDialogProps {
  * returns 403 MFA_STEP_UP_REQUIRED (e.g. creating a company, changing email, company settings).
  */
 export const MfaStepUpDialog: Component<MfaStepUpDialogProps> = (props) => {
+  const [mode, setMode] = createSignal<'totp' | 'backup'>('totp');
   const [code, setCode] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
   let inputRef: HTMLInputElement | undefined;
 
   createEffect(() => {
     if (props.open) {
+      setMode('totp');
       setCode('');
       setSubmitting(false);
       queueMicrotask(() => inputRef?.focus());
     }
   });
 
+  const isCodeValid = () => {
+    const current = code().trim();
+    return mode() === 'totp' ? current.length === 6 : current.length >= 6;
+  };
+
+  const handleToggleMode = () => {
+    setMode((prev) => (prev === 'totp' ? 'backup' : 'totp'));
+    setCode('');
+    queueMicrotask(() => inputRef?.focus());
+  };
+
   const handleSubmit = async (e?: Event) => {
     e?.preventDefault();
-    const clean = code().replace(/\D/g, '').trim();
-    if (clean.length !== 6) {
+    const currentMode = mode();
+    const clean = currentMode === 'totp'
+      ? code().replace(/\D/g, '').trim()
+      : code().trim();
+
+    if (currentMode === 'totp' && clean.length !== 6) {
       toast.error('Ingresa el código de 6 dígitos de tu aplicación de autenticación');
+      return;
+    }
+    if (currentMode === 'backup' && clean.length < 6) {
+      toast.error('Ingresa un código de respaldo válido');
       return;
     }
 
     setSubmitting(true);
     try {
-      await profileApi.verifyMfa(clean);
+      await profileApi.verifyMfa(clean, currentMode);
       toast.success('Identidad confirmada');
       await props.onVerified();
       props.onClose();
     } catch (err) {
-      toast.error(getFriendlyErrorMessage(err, 'Código de verificación inválido'));
+      toast.error(
+        getFriendlyErrorMessage(
+          err,
+          currentMode === 'backup' ? 'Código de respaldo inválido' : 'Código de verificación inválido',
+        ),
+      );
       setCode('');
       queueMicrotask(() => inputRef?.focus());
     } finally {
@@ -76,7 +102,9 @@ export const MfaStepUpDialog: Component<MfaStepUpDialogProps> = (props) => {
                   {props.title ?? 'Confirmación de seguridad (2FA)'}
                 </h3>
                 <p class="text-xs text-muted mt-0.5 leading-relaxed">
-                  {props.description ?? 'Ingresa el código de 6 dígitos de tu app de autenticación para autorizar esta operación.'}
+                  {mode() === 'backup'
+                    ? 'Ingresa uno de tus códigos de respaldo de un solo uso para autorizar esta operación.'
+                    : (props.description ?? 'Ingresa el código de 6 dígitos de tu app de autenticación para autorizar esta operación.')}
                 </p>
               </div>
             </div>
@@ -84,28 +112,59 @@ export const MfaStepUpDialog: Component<MfaStepUpDialogProps> = (props) => {
             <form onSubmit={handleSubmit} class="space-y-4" novalidate>
               <div>
                 <label for="mfa-step-up-code" class="block text-xs font-medium text-heading mb-1.5">
-                  Código de 6 dígitos *
+                  {mode() === 'backup' ? 'Código de respaldo *' : 'Código de 6 dígitos *'}
                 </label>
-                <input
-                  ref={inputRef}
-                  id="mfa-step-up-code"
-                  type="text"
-                  inputMode="numeric"
-                  autocomplete="one-time-code"
-                  maxLength={6}
-                  placeholder="000000"
-                  value={code()}
-                  disabled={submitting()}
-                  onInput={(e) => {
-                    const digits = e.currentTarget.value.replace(/\D/g, '').slice(0, 6);
-                    e.currentTarget.value = digits;
-                    setCode(digits);
-                    if (digits.length === 6 && !submitting()) {
-                      void handleSubmit();
-                    }
-                  }}
-                  class="w-full px-3.5 py-2.5 text-center text-lg tracking-[0.35em] font-mono rounded-xl border border-border bg-surface text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
-                />
+                <Show
+                  when={mode() === 'totp'}
+                  fallback={
+                    <input
+                      ref={inputRef}
+                      id="mfa-step-up-code"
+                      type="text"
+                      autocomplete="off"
+                      maxLength={32}
+                      placeholder="Ej: XXXXX-XXXXX"
+                      value={code()}
+                      disabled={submitting()}
+                      onInput={(e) => setCode(e.currentTarget.value)}
+                      class="w-full px-3.5 py-2.5 text-center text-sm tracking-widest font-mono rounded-xl border border-border bg-surface text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
+                    />
+                  }
+                >
+                  <input
+                    ref={inputRef}
+                    id="mfa-step-up-code"
+                    type="text"
+                    inputMode="numeric"
+                    autocomplete="one-time-code"
+                    maxLength={6}
+                    placeholder="000000"
+                    value={code()}
+                    disabled={submitting()}
+                    onInput={(e) => {
+                      const digits = e.currentTarget.value.replace(/\D/g, '').slice(0, 6);
+                      e.currentTarget.value = digits;
+                      setCode(digits);
+                      if (digits.length === 6 && !submitting()) {
+                        void handleSubmit();
+                      }
+                    }}
+                    class="w-full px-3.5 py-2.5 text-center text-lg tracking-[0.35em] font-mono rounded-xl border border-border bg-surface text-heading placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary disabled:opacity-60"
+                  />
+                </Show>
+
+                <div class="mt-2.5 text-center">
+                  <button
+                    type="button"
+                    disabled={submitting()}
+                    onClick={handleToggleMode}
+                    class="text-xs font-medium text-primary hover:underline cursor-pointer disabled:opacity-60"
+                  >
+                    {mode() === 'totp'
+                      ? '¿Perdiste tu app? Usar código de respaldo'
+                      : 'Volver al código de 6 dígitos (TOTP)'}
+                  </button>
+                </div>
               </div>
 
               <div class="flex items-center justify-end gap-2 pt-1">
@@ -123,7 +182,7 @@ export const MfaStepUpDialog: Component<MfaStepUpDialogProps> = (props) => {
                   size="sm"
                   loading={submitting()}
                   loadingText="Verificando…"
-                  disabled={submitting() || code().length !== 6}
+                  disabled={submitting() || !isCodeValid()}
                 >
                   Confirmar
                 </Button>

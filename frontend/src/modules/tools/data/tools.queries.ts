@@ -8,7 +8,7 @@ export function useToolLoansList(query?: () => ToolLoanQueryType | undefined) {
         const q = query?.();
         return {
             queryKey: toolKeys.loanList(q),
-            queryFn: () => toolsApi.list(q),
+            queryFn: ({ signal }) => toolsApi.list(q, signal),
             staleTime: STALE_TIME.SHORT,
             gcTime: GC_TIME.DEFAULT,
         };
@@ -20,7 +20,7 @@ export function useToolLoanDetail(id: () => number | null | undefined) {
         const loanId = id();
         return {
             queryKey: toolKeys.loanDetail(loanId ?? 0),
-            queryFn: () => toolsApi.get(loanId!),
+            queryFn: ({ signal }) => toolsApi.get(loanId!, signal),
             enabled: Boolean(loanId && loanId > 0),
             staleTime: STALE_TIME.SHORT,
             gcTime: GC_TIME.DEFAULT,
@@ -33,7 +33,7 @@ export function useEmployeeCustody(employeeId: () => string | null | undefined) 
         const empId = employeeId();
         return {
             queryKey: toolKeys.employeeCustody(empId ?? ''),
-            queryFn: () => toolsApi.getCustody(empId!),
+            queryFn: ({ signal }) => toolsApi.getCustody(empId!, signal),
             enabled: Boolean(empId && empId.length > 0),
             staleTime: STALE_TIME.SHORT,
             gcTime: GC_TIME.DEFAULT,

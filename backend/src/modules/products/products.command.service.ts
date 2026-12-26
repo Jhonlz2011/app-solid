@@ -1,5 +1,5 @@
 import { and, eq, sql, inArray } from '@app/schema';
-import { db, type Tx } from '../../core/db';
+import { db, withTenantContext, type Tx } from '../../core/db';
 import { products, productVariants, productComponents } from '@app/schema/tables';
 import { DomainError } from '../../core/errors';
 import { cacheService } from '../../core/cache';
@@ -8,6 +8,7 @@ import { RealtimeEvents } from '@app/schema/realtime-events';
 import type { ProductBodyType } from '@app/schema/backend';
 import { publicStorageService } from '../../core/storage';
 import { checkProductReferences } from './products.query.service';
+import { canCreateProduct } from '../saas/entitlements.service';
 
 // =============================================================================
 // Validation & Error Helpers
@@ -97,8 +98,17 @@ export async function createProduct(payload: ProductBodyType, userId: string, co
 
     const effectiveHandle = payload.handle || payload.title.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
-    const created = await db.transaction(async (tx: Tx) => {
+    const created = await withTenantContext({ companyId, userId }, async (tx: Tx) => {
         try {
+            const quota = await canCreateProduct(companyId, tx);
+            if (!quota.allowed) {
+                throw new DomainError(
+                    quota.reason || 'Has alcanzado el límite de productos de tu plan actual.',
+                    403,
+                    { code: 'PLAN_LIMIT_EXCEEDED' },
+                );
+            }
+
             const { variants, image_urls, components, ...productData } = payload;
 
             const [newProduct] = await tx
@@ -174,7 +184,7 @@ export async function createProduct(payload: ProductBodyType, userId: string, co
     });
 
     // POST-COMMIT HOOKS
-    await cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`products:c${companyId}`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.CREATED, { type: 'product', id: created.id, entity: created }, 'products');
 
     return created;
@@ -192,7 +202,7 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
     const { variants, image_urls, components, ...productData } = payload;
     let oldImageUrls: string[] = [];
 
-    const updated = await db.transaction(async (tx: Tx) => {
+    const updated = await withTenantContext({ companyId, userId }, async (tx: Tx) => {
         try {
             const updateValues: Partial<typeof products.$inferInsert> = {
                 updated_at: new Date(),
@@ -330,7 +340,7 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
     });
 
     // POST-COMMIT HOOKS
-    await cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`products:c${companyId}`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', id: updated.id, entity: updated }, 'products');
 
     if (image_urls !== undefined && oldImageUrls.length > 0) {
@@ -351,7 +361,7 @@ export async function updateProduct(productId: number, payload: Partial<ProductB
 // =============================================================================
 
 export async function deactivateProduct(productId: number, userId: string, companyId: number) {
-    await db.transaction(async (tx) => {
+    await withTenantContext({ companyId, userId }, async (tx) => {
         const [updated] = await tx
             .update(products)
             .set({ is_active: false, updated_at: new Date(), updated_by: userId })
@@ -365,13 +375,13 @@ export async function deactivateProduct(productId: number, userId: string, compa
             .where(and(eq(productVariants.product_id, productId), eq(productVariants.company_id, companyId)));
     });
 
-    await cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`products:c${companyId}`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', id: productId, is_active: false }, 'products');
     return { success: true };
 }
 
 export async function restoreProduct(productId: number, userId: string, companyId: number) {
-    await db.transaction(async (tx) => {
+    await withTenantContext({ companyId, userId }, async (tx) => {
         const [updated] = await tx
             .update(products)
             .set({ is_active: true, updated_at: new Date(), updated_by: userId })
@@ -385,7 +395,7 @@ export async function restoreProduct(productId: number, userId: string, companyI
             .where(and(eq(productVariants.product_id, productId), eq(productVariants.company_id, companyId)));
     });
 
-    await cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`products:c${companyId}`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', id: productId, is_active: true }, 'products');
     return { success: true };
 }
@@ -408,22 +418,25 @@ export async function hardDeleteProduct(productId: number, companyId: number) {
         );
     }
 
-    const productImages = await db
-        .select({ image_urls: products.image_urls })
-        .from(products)
-        .where(and(eq(products.id, productId), eq(products.company_id, companyId)));
-    
-    const variantImages = await db
-        .select({ image_urls: productVariants.image_urls })
-        .from(productVariants)
-        .where(and(eq(productVariants.product_id, productId), eq(productVariants.company_id, companyId)));
+    const { productImages, variantImages } = await withTenantContext({ companyId }, async (tx) => {
+        const pImages = await tx
+            .select({ image_urls: products.image_urls })
+            .from(products)
+            .where(and(eq(products.id, productId), eq(products.company_id, companyId)));
+        
+        const vImages = await tx
+            .select({ image_urls: productVariants.image_urls })
+            .from(productVariants)
+            .where(and(eq(productVariants.product_id, productId), eq(productVariants.company_id, companyId)));
 
-    const [deleted] = await db
-        .delete(products)
-        .where(and(eq(products.id, productId), eq(products.company_id, companyId)))
-        .returning();
+        const [deleted] = await tx
+            .delete(products)
+            .where(and(eq(products.id, productId), eq(products.company_id, companyId)))
+            .returning();
 
-    if (!deleted) throw new DomainError('Producto no encontrado', 404);
+        if (!deleted) throw new DomainError('Producto no encontrado', 404);
+        return { productImages: pImages, variantImages: vImages };
+    });
 
     const allUrls: string[] = [];
     if (productImages[0]?.image_urls) {
@@ -440,7 +453,7 @@ export async function hardDeleteProduct(productId: number, companyId: number) {
         ).catch(err => console.warn('[R2] Deferred product image cleanup failed:', err));
     }
 
-    await cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`products:c${companyId}`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.DELETED, { type: 'product', id: productId }, 'products');
     return { success: true };
 }
@@ -450,7 +463,7 @@ export async function hardDeleteProduct(productId: number, companyId: number) {
 // =============================================================================
 
 export async function bulkDeactivateProducts(ids: number[], userId: string, companyId: number) {
-    await db.transaction(async (tx) => {
+    await withTenantContext({ companyId, userId }, async (tx) => {
         await tx
             .update(products)
             .set({ is_active: false, updated_at: new Date(), updated_by: userId })
@@ -462,13 +475,13 @@ export async function bulkDeactivateProducts(ids: number[], userId: string, comp
             .where(and(inArray(productVariants.product_id, ids), eq(productVariants.company_id, companyId)));
     });
 
-    await cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`products:c${companyId}`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', ids, is_active: false }, 'products');
     return { affected: ids.length };
 }
 
 export async function bulkRestoreProducts(ids: number[], userId: string, companyId: number) {
-    await db.transaction(async (tx) => {
+    await withTenantContext({ companyId, userId }, async (tx) => {
         await tx
             .update(products)
             .set({ is_active: true, updated_at: new Date(), updated_by: userId })
@@ -480,7 +493,7 @@ export async function bulkRestoreProducts(ids: number[], userId: string, company
             .where(and(inArray(productVariants.product_id, ids), eq(productVariants.company_id, companyId)));
     });
 
-    await cacheService.invalidate(`products:c${companyId}:*`);
+    await cacheService.bumpNamespaceVersion(`products:c${companyId}`);
     broadcastToTenant(companyId, RealtimeEvents.ENTITY.UPDATED, { type: 'product', ids, is_active: true }, 'products');
     return { affected: ids.length };
 }

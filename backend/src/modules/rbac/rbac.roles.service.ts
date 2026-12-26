@@ -406,7 +406,9 @@ export async function updateRole(
                     permissionSlugs,
                     currentUserId,
                 });
+            }
 
+            if (permissionSlugs !== undefined || row.name !== existing.name) {
                 affectedUsers = await tx
                     .select({ userId: authUserRoles.user_id })
                     .from(authUserRoles)

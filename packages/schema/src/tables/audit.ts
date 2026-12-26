@@ -48,8 +48,8 @@ export const auditLogs = pgTable("audit_logs", {
         as: 'permissive',
         for: 'all',
         to: 'public',
-        using: sql`company_id IS NULL OR company_id = current_setting('app.current_company_id', true)::integer`,
-        withCheck: sql`company_id IS NULL OR company_id = current_setting('app.current_company_id', true)::integer`,
+        using: sql`company_id IS NULL OR company_id = NULLIF(current_setting('app.current_company_id', true), '')::integer`,
+        withCheck: sql`company_id IS NULL OR company_id = NULLIF(current_setting('app.current_company_id', true), '')::integer`,
     }),
 ]).enableRLS();
 

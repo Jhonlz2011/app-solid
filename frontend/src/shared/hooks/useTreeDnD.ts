@@ -201,16 +201,22 @@ export function useTreeDnD<T extends TreeNode>(options: UseTreeDnDOptions<T>): U
 
     // ── Auto-scroll lifecycle ────────────────────────────────────────────────
 
-    let cleanupAutoScroll: (() => void) | null = null;
     createEffect(() => {
         if (activeItem() !== null) {
-            cleanupAutoScroll = startAutoScroll();
-        } else {
-            cleanupAutoScroll?.();
-            cleanupAutoScroll = null;
+            const cleanup = startAutoScroll();
+            onCleanup(cleanup);
         }
     });
-    onCleanup(() => cleanupAutoScroll?.());
+    onCleanup(() => {
+        if (expandTimeout) {
+            clearTimeout(expandTimeout);
+            expandTimeout = null;
+        }
+        if (scrollRAF !== null) {
+            cancelAnimationFrame(scrollRAF);
+            scrollRAF = null;
+        }
+    });
 
     // ── Global grabbing cursor ───────────────────────────────────────────────
 

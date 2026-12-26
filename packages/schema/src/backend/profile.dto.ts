@@ -102,6 +102,7 @@ export const UserSessionResponseSchema = Type.Object({
 
 export const MfaVerifyBodySchema = Type.Object({
     code: Type.String({ minLength: 6, maxLength: 32 }),
+    mode: Type.Optional(Type.Union([Type.Literal('totp'), Type.Literal('backup')])),
 });
 
 export const MfaVerifyResponseSchema = Type.Object({

@@ -9,6 +9,7 @@ import { BRANDING_DEFAULTS } from '@app/schema/utils';
 import { toast } from 'solid-sonner';
 import { useCompanyBranding } from './branding.queries';
 import { useUpdateSettingsBranding } from './branding.mutations';
+import { safeQueryData } from '@shared/utils/query-data';
 
 /**
  * Serializes a CompanySettingsFormData into a stable JSON string for dirty comparison.
@@ -102,7 +103,7 @@ export function useCompanySettingsForm(options?: UseCompanySettingsFormOptions) 
     const [serverBaseline, setServerBaseline] = createSignal<string>('');
 
     createEffect(() => {
-        const data = brandingQuery.data;
+        const data = safeQueryData(brandingQuery);
         if (data) {
             untrack(() => {
                 form.setFieldValue('logoUrl', data.logoUrl);

@@ -78,6 +78,7 @@ const MainLayout: Component = () => {
     const auth = useAuth();
     const requiresPasswordChange = () => auth.mustChangePassword();
     const isBillingBlocked = () => !isUsableSubscriptionStatus(auth.planStatus());
+    const isGateActive = () => requiresPasswordChange() || isBillingBlocked();
 
     // Sincronizar el EventSource de Server-Sent Events con el estado de conexión
     createEffect(() => {
@@ -116,12 +117,14 @@ const MainLayout: Component = () => {
 
     return (
         <div class="flex h-dvh bg-bg overflow-hidden relative">
-            <MobileHeader />
-            <Sidebar />
-            <GlobalSearchPalette />
+            <Show when={!isGateActive()}>
+                <MobileHeader />
+                <Sidebar />
+                <GlobalSearchPalette />
+            </Show>
 
             <main class="flex-1 relative min-w-0 bg-bg overflow-hidden">
-                <div class="flex flex-col h-full pt-14 sm:pt-0 overflow-hidden relative min-h-0">
+                <div class={`flex flex-col h-full ${isGateActive() ? '' : 'pt-14 sm:pt-0'} overflow-hidden relative min-h-0`}>
                     <Show when={!isOnline()}>
                         <OfflineBanner />
                     </Show>
